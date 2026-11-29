@@ -1,11 +1,12 @@
 import { jsPDF } from 'jspdf';
-import { SalesOrder, Customer, Store, StockItem, User } from '../types';
+import { SalesOrder, Customer, Store, Branch, StockItem, User } from '../types';
 import { translate, formatMoney } from './format';
 
 interface PDFGeneratorParams {
   order: SalesOrder;
   customer: Customer | null;
   store: Store | null;
+  branch?: Branch | null;
   stockItems: StockItem[];
   currentUser: User | null;
   currency: string;
@@ -16,7 +17,9 @@ interface PDFGeneratorParams {
     branch: string;
     phone: string;
     email: string;
+    tinNumber?: string;
     logo?: string | null;
+    isDemo?: boolean;
   };
   save?: boolean;
 }
@@ -39,6 +42,7 @@ export function generateSalesOrderPDF({
   order,
   customer,
   store,
+  branch,
   stockItems,
   currentUser,
   currency,
@@ -77,7 +81,8 @@ export function generateSalesOrderPDF({
   doc.setFont('Helvetica', 'bold');
   doc.setFontSize(15);
   doc.setTextColor(15, 23, 42); // slate-900
-  doc.text(companyDetails.name || 'TradeCore Ltd', headerTextLeftMargin, 20);
+  const fallbackCompanyTitle = companyDetails.isDemo ? 'Demo Trading Co.' : (t('Company details not setup') || 'Company details not setup');
+  doc.text(companyDetails.name || fallbackCompanyTitle, headerTextLeftMargin, 20);
 
   doc.setFont('Helvetica', 'normal');
   doc.setFontSize(8);
@@ -94,6 +99,10 @@ export function generateSalesOrderPDF({
   }
   if (companyDetails.email) {
     doc.text(`${t('Email') || 'Email'}: ${companyDetails.email}`, headerTextLeftMargin, lineOffset);
+    lineOffset += 4;
+  }
+  if (companyDetails.tinNumber) {
+    doc.text(`${t('TIN') || 'TIN'}: ${companyDetails.tinNumber}`, headerTextLeftMargin, lineOffset);
   }
 
   // Draw Invoice Title on Right Column
@@ -129,11 +138,11 @@ export function generateSalesOrderPDF({
   // --- 2. BILL TO & STORE INFO CARD ---
   // Background card for contacts
   doc.setFillColor(248, 250, 252); // slate-50
-  doc.rect(15, 47, 180, 25, 'F');
+  doc.rect(15, 47, 180, 31, 'F');
   
   // Vertical column divider inside contact card
   doc.setDrawColor(241, 245, 249); // slate-100
-  doc.line(105, 47, 105, 72);
+  doc.line(105, 47, 105, 78);
 
   // Bill To (Left side of card)
   doc.setFont('Helvetica', 'bold');
@@ -162,16 +171,22 @@ export function generateSalesOrderPDF({
   doc.setFont('Helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42); // slate-900
-  doc.text(store?.name || t('Main Store Branch'), 110, 57);
+  doc.text((store?.name || t('Main Store Branch')).slice(0, 44), 110, 57);
 
   doc.setFont('Helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105); // slate-600
   doc.text(store?.location || t('Central Depot Address'), 110, 62);
-  doc.text(`${t('Cashier / Staff Name' ) || 'Cashier'}: ${currentUser?.name || 'Authorized Terminal'}`, 110, 67);
+  if (branch?.name) {
+    const branchLine = `${t('Branch') || 'Branch'}: ${branch.name}`;
+    doc.text(branchLine.slice(0, 52), 110, 67);
+    doc.text(`${t('Cashier / Staff Name' ) || 'Cashier'}: ${currentUser?.name || 'Authorized Terminal'}`, 110, 72);
+  } else {
+    doc.text(`${t('Cashier / Staff Name' ) || 'Cashier'}: ${currentUser?.name || 'Authorized Terminal'}`, 110, 67);
+  }
 
   // --- 3. PRODUCTS TABLE ---
-  let tableY = 78;
+  let tableY = 84;
 
   // Header Background Fill
   doc.setFillColor(30, 41, 59); // slate-800
@@ -321,6 +336,18 @@ export function generateSalesOrderPDF({
   doc.setFontSize(7.5);
   doc.text(`${t('Client') || 'Client'}: ${customer?.name || t('Walk-in Customer')}`, 134, footerY + 25.5);
 
+  // Customer Assistance contact bar (Store & Branch phone numbers; Company phone is in top header)
+  const assistanceParts = [
+    store?.phone ? `${t('Store Tel') || 'Store Tel'}: ${store.phone}` : '',
+    branch?.phone ? `${t('Branch Tel') || 'Branch Tel'}: ${branch.phone}` : ''
+  ].filter(Boolean);
+  if (assistanceParts.length > 0) {
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85); // slate-700
+    doc.text(`${t('Customer Assistance') || 'Customer Assistance'}: ${assistanceParts.join('   |   ')}`, 105, 272, { align: 'center' });
+  }
+
   // Bottom Center: Professional Thank you
   doc.setFont('Helvetica', 'oblique');
   doc.setFontSize(8.5);
@@ -337,3 +364,206 @@ export function generateSalesOrderPDF({
   }
   return doc;
 }
+
+export interface DebtPaymentReceiptPDFParams {
+  receiptNumber: string;
+  paymentDate: string;
+  customerName: string;
+  customerPhone?: string;
+  amountPaid: number;
+  previousBalance: number;
+  remainingBalance: number;
+  method: string;
+  reference?: string;
+  receivedBy: string;
+  paidOrderNumbers: string[];
+  storeName?: string;
+  storePhone?: string;
+  branchName?: string;
+  branchPhone?: string;
+  currency: string;
+  exchangeRate: number;
+  language: 'en' | 'sw' | 'fr' | 'es' | string;
+  companyDetails: {
+    name: string;
+    branch: string;
+    phone: string;
+    email: string;
+    tinNumber?: string;
+    logo?: string | null;
+    isDemo?: boolean;
+  };
+  save?: boolean;
+}
+
+export function generateDebtPaymentReceiptPDF({
+  receiptNumber,
+  paymentDate,
+  customerName,
+  customerPhone,
+  amountPaid,
+  previousBalance,
+  remainingBalance,
+  method,
+  reference,
+  receivedBy,
+  paidOrderNumbers,
+  storeName,
+  storePhone,
+  branchName,
+  branchPhone,
+  currency,
+  exchangeRate,
+  language,
+  companyDetails,
+  save = true
+}: DebtPaymentReceiptPDFParams): jsPDF {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  const t = (text: string) => translate(text, language);
+  const fmt = (amt: number) => formatMoney(amt, currency, exchangeRate);
+
+  doc.setFont('Helvetica', 'normal');
+  let headerLeft = 15;
+  if (companyDetails.logo && companyDetails.logo.startsWith('data:image/')) {
+    try {
+      doc.addImage(companyDetails.logo, 'PNG', 15, 15, 22, 22);
+      headerLeft = 42;
+    } catch {}
+  }
+
+  const fallbackTitle = companyDetails.isDemo ? 'Demo Trading Co.' : (t('Company details not setup') || 'Company details not setup');
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text(companyDetails.name || fallbackTitle, headerLeft, 20);
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  let yOff = 25;
+  if (companyDetails.branch) { doc.text(companyDetails.branch, headerLeft, yOff); yOff += 4; }
+  if (companyDetails.phone) { doc.text(`Tel: ${companyDetails.phone}`, headerLeft, yOff); yOff += 4; }
+  if (companyDetails.email) { doc.text(`Email: ${companyDetails.email}`, headerLeft, yOff); yOff += 4; }
+  if (companyDetails.tinNumber) { doc.text(`TIN: ${companyDetails.tinNumber}`, headerLeft, yOff); }
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(16, 185, 129);
+  doc.text(t('DEBT PAYMENT RECEIPT') || 'DEBT PAYMENT RECEIPT', 195, 21, { align: 'right' });
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`#${receiptNumber}`, 195, 27, { align: 'right' });
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`${t('Date')}: ${paymentDate}`, 195, 32, { align: 'right' });
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(15, 44, 195, 44);
+
+  // Customer & Payment Info
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(15, 50, 180, 32, 2, 2, 'FD');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text((t('Customer') || 'CUSTOMER').toUpperCase(), 20, 57);
+  doc.text((t('Payment Method') || 'PAYMENT METHOD').toUpperCase(), 115, 57);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(customerName, 20, 64);
+  doc.text(method, 115, 64);
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  if (customerPhone) doc.text(`Tel: ${customerPhone}`, 20, 70);
+  doc.text(`${t('Reference')}: ${reference || 'N/A'}`, 115, 70);
+  doc.text(`${t('Received By')}: ${receivedBy}`, 115, 76);
+
+  // Financial Breakdown Box
+  let y = 94;
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(15, y, 180, 48, 2, 2, 'D');
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(71, 85, 105);
+  doc.text(t('Previous Balance') || 'Previous Balance', 22, y + 11);
+  doc.text(fmt(previousBalance), 188, y + 11, { align: 'right' });
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(16, 185, 129);
+  doc.text(t('Amount Paid Now') || 'Amount Paid Now', 22, y + 23);
+  doc.text(fmt(amountPaid), 188, y + 23, { align: 'right' });
+
+  doc.line(22, y + 29, 188, y + 29);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(remainingBalance <= 0.005 ? 16 : 220, remainingBalance <= 0.005 ? 185 : 38, remainingBalance <= 0.005 ? 129 : 38);
+  doc.text(t('Remaining Balance') || 'Remaining Balance', 22, y + 39);
+  doc.text(fmt(remainingBalance), 188, y + 39, { align: 'right' });
+
+  // Paid Orders List
+  y += 60;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(t('Settled / Credited Orders') || 'Settled / Credited Orders', 15, y);
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text(paidOrderNumbers.length > 0 ? paidOrderNumbers.join(', ') : 'Account Balance', 15, y + 6);
+
+  if (storeName || branchName) {
+    doc.setFontSize(8.5);
+    doc.text(
+      [
+        storeName ? `${t('Store') || 'Store'}: ${storeName}` : '',
+        branchName ? `${t('Branch') || 'Branch'}: ${branchName}` : ''
+      ].filter(Boolean).join('   •   '),
+      15,
+      y + 13
+    );
+  }
+
+  const debtHelpLines = [
+    storePhone ? `${t('Store Tel') || 'Store Tel'}: ${storePhone}` : '',
+    branchPhone ? `${t('Branch Tel') || 'Branch Tel'}: ${branchPhone}` : ''
+  ].filter(Boolean);
+  if (debtHelpLines.length > 0) {
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`${t('Customer Assistance') || 'Customer Assistance'}: ${debtHelpLines.join('   |   ')}`, 105, 267, { align: 'center' });
+  }
+
+  doc.setFont('Helvetica', 'oblique');
+  doc.setFontSize(8.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(
+    language === 'sw' ? 'Asante kwa malipo yako!' : 'Thank you for your payment!',
+    105,
+    275,
+    { align: 'center' }
+  );
+
+  if (save) {
+    doc.save(`${receiptNumber}_${paymentDate}.pdf`);
+  }
+  return doc;
+}
+

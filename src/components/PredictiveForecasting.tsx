@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { TrendingUp, AlertTriangle, ShieldAlert, RefreshCw, Layers, CheckCircle2, PackageCheck, Zap, Sparkles } from 'lucide-react';
 import { StockItem, SalesOrder, PosShift, AuditTrail, Store } from '../types';
-import { safeObjectValues } from '../utils/stateHelpers';
+import { isProductRegisteredInStore, getScopedStockQty } from '../utils/storeProductHelper';
 
 interface PredictiveForecastingProps {
   stockItems: StockItem[];
@@ -46,14 +46,15 @@ export const PredictiveForecasting: React.FC<PredictiveForecastingProps> = ({
       });
     });
 
-    return stockItems.map(item => {
-      // Calculate current total stock
-      let currentStock = 0;
-      if (selectedStoreId === 'all') {
-        currentStock = (safeObjectValues(item.stock) as number[]).reduce((a: number, b: number) => a + (Number(b) || 0), 0);
-      } else {
-        currentStock = item.stock?.[Number(selectedStoreId)] || 0;
-      }
+    const scopedItems = selectedStoreId === 'all'
+      ? stockItems.filter(item => !item.isDeleted)
+      : stockItems.filter(item => !item.isDeleted && isProductRegisteredInStore(item, selectedStoreId));
+
+    return scopedItems.map(item => {
+      // Calculate current total stock across registered store(s) only
+      const currentStock = selectedStoreId === 'all'
+        ? getScopedStockQty(item, { currentStoreId: null, activeStoreIds: stores.map(s => s.id) })
+        : getScopedStockQty(item, { currentStoreId: selectedStoreId });
 
       const totalSold = qtySold30Days[item.id] || 0;
       const dailyVelocity = parseFloat((totalSold / 30).toFixed(2)); // avg units / day
@@ -154,6 +155,7 @@ export const PredictiveForecasting: React.FC<PredictiveForecastingProps> = ({
     // Scan Stock Items for Negative Inventory Overrides
     stockItems.forEach(item => {
       Object.entries(item.stock || {}).forEach(([stId, qtyVal]) => {
+        if (!isProductRegisteredInStore(item, stId)) return;
         const qty = Number(qtyVal) || 0;
         if (qty < 0) {
           const storeName = stores.find(s => s.id === Number(stId))?.name || `Store #${stId}`;

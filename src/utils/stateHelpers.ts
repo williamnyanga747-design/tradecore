@@ -61,7 +61,9 @@ export const COLLECTION_KEYS = [
   'traReceipts', 'escrowTransactions', 'chatConversations', 'chatMessages',
   'visualSearches', 'productReturns', 'disputes', 'disputeMessages',
   'flashSales', 'appNotifications', 'bulkUploads', 'stories', 'storyViews',
-  'sponsors', 'boms', 'productionRuns', 'qcTemplates', 'qcChecks', 'productionAuditLogs'
+  'sponsors', 'boms', 'productionRuns', 'qcTemplates', 'qcChecks', 'productionAuditLogs',
+  'orderPayments', 'customerReceivables',
+  'quotations', 'salesReturns', 'stocktakes', 'supplierPayments'
 ] as const;
 
 /**

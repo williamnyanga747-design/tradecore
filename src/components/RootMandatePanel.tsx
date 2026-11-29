@@ -8,8 +8,9 @@ import {
   Coins, BadgePercent, CreditCard, Wallet, CalendarClock, Star, Navigation, LocateFixed,
   ThumbsUp, ThumbsDown, MessageCircle, Share2, Landmark, Webhook as WebhookIcon, Zap, Inbox,
   Smartphone, AlertTriangle, ClipboardList, HandCoins, Users as UsersIcon, Bike, Video, Gift, MessageCircle as ChatIcon, Radio, XCircle,
-  QrCode, Mic, Info
+  QrCode, Mic, Info, SlidersHorizontal, X
 } from 'lucide-react';
+import { ALL_TOGGLEABLE_FEATURE_FLAGS } from '../utils/rbacHelper';
 import {
   Company, MarketplaceProduct, MarketplaceOrder, MarketplaceClick, User, Settings,
   AuditTrail, SecurityLog, Branch, Store, Tax, Supplier, Customer, HomepageContent,
@@ -30,6 +31,10 @@ import { formatCompanyCategory, cleanCategoryName } from '../utils/categoryHelpe
 import { Stars, VerifiedBadge, TZS } from './marketplace/MarketplaceShared';
 import AnalyticsLineChart from './marketplace/AnalyticsLineChart';
 import LeafletMap from './marketplace/LeafletMap';
+import { SuperAdminExpansionCenter } from './SuperAdminExpansionCenter';
+import { DEFAULT_EXTRA_BRANCH_PRICE_TZS, DEFAULT_EXTRA_STORE_PRICE_TZS, isRootMandateUser } from '../utils/quotaHelper';
+import { updateExpansionPricingApi } from '../utils/expansionClient';
+import { toast } from '../utils/toast';
 
 const EMPTY_SPONSORS: Sponsor[] = [];
 
@@ -126,9 +131,11 @@ interface RootMandatePanelProps {
   onReturnToRoot: () => void;
   onViewStore: (company: Company) => void;
   logAction: (action: string, details: string) => void;
+  onUpdateBranches?: (next: Branch[]) => void;
+  onSyncExpansionState?: (patch: { companies?: Company[]; branches?: Branch[]; settings?: Settings }) => void;
 }
 
-type RootTab = 'overview' | 'companies' | 'products' | 'users' | 'leads' | 'categories' | 'regions' | 'seo' | 'homepage' | 'settings' | 'logs' | 'currencies' | 'subscription-plans' | 'subscriptions' | 'orders' | 'reviews' | 'map' | 'analytics' | 'withdrawals' | 'affiliates' | 'search-synonyms' | 'collections' | 'collection-settings' | 'webhook-logs' | 'phase2c' | 'qr-analytics' | 'voice-search';
+type RootTab = 'overview' | 'companies' | 'expansions' | 'products' | 'users' | 'leads' | 'categories' | 'regions' | 'seo' | 'homepage' | 'settings' | 'logs' | 'currencies' | 'subscription-plans' | 'subscriptions' | 'orders' | 'reviews' | 'map' | 'analytics' | 'withdrawals' | 'affiliates' | 'search-synonyms' | 'collections' | 'collection-settings' | 'webhook-logs' | 'phase2c' | 'qr-analytics' | 'voice-search';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   'shopping-cart': ShoppingCart,
@@ -212,6 +219,7 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
   const [stats, setStats] = useState<{ db: string; files: string; products: number; users: number } | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<{ type: string; id: number; label: string } | null>(null);
+  const [featureFlagsCompany, setFeatureFlagsCompany] = useState<Company | null>(null);
   const [appVersion, setAppVersion] = useState<{ version: string; name: string; date: string; description: string } | null>(null);
 
   // Hoisted form states (Rules of Hooks — never declare hooks inside render functions)
@@ -259,6 +267,16 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
     azampayClientSecret: settings.azampayClientSecret || '',
     azampayWebhookSecret: settings.azampayWebhookSecret || ''
   });
+  const [branchFeeInput, setBranchFeeInput] = useState<string>(
+    String(settings.expansionPricing?.extraBranchPriceTzs ?? DEFAULT_EXTRA_BRANCH_PRICE_TZS)
+  );
+  const [storeFeeInput, setStoreFeeInput] = useState<string>(
+    String(settings.expansionPricing?.extraStorePriceTzs ?? DEFAULT_EXTRA_STORE_PRICE_TZS)
+  );
+  const [globalPushSetting, setGlobalPushSetting] = useState<boolean>(
+    settings.globalPushEnabled !== false
+  );
+  const [savingExpansionCfg, setSavingExpansionCfg] = useState(false);
 
   const combinedLogs = useMemo(() => {
     const audits = auditTrails.map(l => ({ id: 'A-' + l.id, time: l.timestamp, user: l.username, action: l.action, details: l.details, kind: 'audit' as const }));
@@ -527,15 +545,16 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
                     <td className="px-3 py-2.5 text-gray-600 font-medium">{count}</td>
                     <td className="px-3 py-2.5">
                       <div className="flex items-center justify-end gap-1 flex-wrap">
-                        <button title={t('View Storefront')} onClick={() => onViewStore(c)} className="p-1.5 rounded-md text-gray-500 hover:bg-blue-50 hover:text-blue-600"><ExternalLink className="w-4 h-4" /></button>
-                        <button title={t('View as Company')} onClick={() => onImpersonateCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-indigo-50 hover:text-indigo-600"><Eye className="w-4 h-4" /></button>
+                        <button title={t('Module Feature Flags')} onClick={() => setFeatureFlagsCompany(c)} className="p-1.5 rounded-md text-gray-500 hover:bg-purple-50 hover:text-purple-600 cursor-pointer"><SlidersHorizontal className="w-4 h-4" /></button>
+                        <button title={t('View Storefront')} onClick={() => onViewStore(c)} className="p-1.5 rounded-md text-gray-500 hover:bg-blue-50 hover:text-blue-600 cursor-pointer"><ExternalLink className="w-4 h-4" /></button>
+                        <button title={t('View as Company')} onClick={() => onImpersonateCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"><Eye className="w-4 h-4" /></button>
                         {state.label !== 'Verified' && (
-                          <button title={t('Verify & Activate')} onClick={() => onVerifyCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-green-50 hover:text-green-600"><ShieldCheck className="w-4 h-4" /></button>
+                          <button title={t('Verify & Activate')} onClick={() => onVerifyCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-green-50 hover:text-green-600 cursor-pointer"><ShieldCheck className="w-4 h-4" /></button>
                         )}
                         {state.label !== 'Banned' && (
-                          <button title={t('Ban Company')} onClick={() => onBanCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-red-50 hover:text-red-600"><ShieldBan className="w-4 h-4" /></button>
+                          <button title={t('Ban Company')} onClick={() => onBanCompany(c.id)} className="p-1.5 rounded-md text-gray-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"><ShieldBan className="w-4 h-4" /></button>
                         )}
-                        <button title={t('Delete Company')} onClick={() => confirm('company', c.id, c.name)} className="p-1.5 rounded-md text-gray-500 hover:bg-red-50 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                        <button title={t('Delete Company')} onClick={() => confirm('company', c.id, c.name)} className="p-1.5 rounded-md text-gray-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     </td>
                   </tr>
@@ -1925,6 +1944,70 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
             </div>
           </div>
         ))}
+        {isRootMandateUser(currentUser) && sectionCard(t('Platform Settings > Pricing & Push Delivery'), t('Only root_mandate can modify global Branch/Store expansion prices or disable Web Push globally.'), (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">{t('Extra Branch Price (TZS)')}</label>
+              <input
+                type="number"
+                min={0}
+                value={branchFeeInput}
+                onChange={e => setBranchFeeInput(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">{t('Extra Store Price (TZS)')}</label>
+              <input
+                type="number"
+                min={0}
+                value={storeFeeInput}
+                onChange={e => setStoreFeeInput(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none font-bold"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-bold text-gray-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={globalPushSetting}
+                  onChange={e => setGlobalPushSetting(e.target.checked)}
+                  className="w-4 h-4 accent-brand"
+                />
+                {t('Web Push Enabled')}
+              </label>
+              <button
+                type="button"
+                disabled={savingExpansionCfg}
+                onClick={async () => {
+                  setSavingExpansionCfg(true);
+                  try {
+                    const brPrice = Math.max(0, Number(branchFeeInput) || 0);
+                    const stPrice = Math.max(0, Number(storeFeeInput) || 0);
+                    const res = await updateExpansionPricingApi({
+                      extraBranchPriceTzs: brPrice,
+                      extraStorePriceTzs: stPrice,
+                      globalPushEnabled: globalPushSetting,
+                    });
+                    updateSettings({
+                      expansionPricing: res.expansionPricing,
+                      globalPushEnabled: res.globalPushEnabled ?? globalPushSetting,
+                    });
+                    logAction('Expansion Pricing Updated', `root_mandate updated Branch=${brPrice} TZS, Store=${stPrice} TZS, GlobalPush=${globalPushSetting}`);
+                    toast.success(t('Pricing & Push settings saved.'));
+                  } catch (err: any) {
+                    toast.error(err?.message || t('Failed to update settings'));
+                  } finally {
+                    setSavingExpansionCfg(false);
+                  }
+                }}
+                className="px-3.5 py-2 bg-brand text-white rounded-lg text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {savingExpansionCfg ? t('Saving...') : t('Save Pricing')}
+              </button>
+            </div>
+          </div>
+        ))}
         {sectionCard(t('Role Permissions'), t('Company & staff access templates (not editable here)'), (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {Object.entries(rolePermissions).map(([role, pages]) => (
@@ -2813,9 +2896,12 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
     );
   };
 
+  const pendingExpansions = (settings?.expansionPaymentRequests || []).filter(r => r.status === 'Pending');
+
   const TABS: { key: RootTab; label: string; icon: React.ReactNode }[] = [
     { key: 'overview', label: t('Overview'), icon: <LayoutDashboard className="w-4 h-4" /> },
     { key: 'companies', label: t('Companies'), icon: <Building2 className="w-4 h-4" /> },
+    { key: 'expansions', label: t('Branch & Store Expansions'), icon: <Layers className="w-4 h-4" /> },
     { key: 'products', label: t('Products'), icon: <Package className="w-4 h-4" /> },
     { key: 'users', label: t('Users'), icon: <Users className="w-4 h-4" /> },
     { key: 'leads', label: t('WhatsApp Leads'), icon: <MessageSquare className="w-4 h-4" /> },
@@ -2877,6 +2963,9 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
             {tb.key === 'overview' && pendingCompanies.length > 0 && (
               <span className="bg-red-500 text-white text-[10px] rounded-full px-1.5">{pendingCompanies.length}</span>
             )}
+            {tb.key === 'expansions' && pendingExpansions.length > 0 && (
+              <span className="bg-amber-500 text-white text-[10px] rounded-full px-1.5">{pendingExpansions.length}</span>
+            )}
             {tb.key === 'products' && pendingProducts.length > 0 && (
               <span className="bg-amber-500 text-white text-[10px] rounded-full px-1.5">{pendingProducts.length}</span>
             )}
@@ -2890,6 +2979,26 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
       {/* Tab content */}
       {tab === 'overview' && renderOverview()}
       {tab === 'companies' && renderCompanies()}
+      {tab === 'expansions' && (
+        <SuperAdminExpansionCenter
+          currentUser={currentUser}
+          companies={companies}
+          branches={branches}
+          stores={stores}
+          settings={settings}
+          currencies={currencies}
+          onSyncExpansionState={(patch) => {
+            if (props.onSyncExpansionState) {
+              props.onSyncExpansionState(patch);
+            } else {
+              if (patch.companies) onUpdateCompanies(patch.companies);
+              if (patch.branches && props.onUpdateBranches) props.onUpdateBranches(patch.branches);
+              if (patch.settings) onSaveSettings(patch.settings);
+            }
+          }}
+          onLogAction={logAction}
+        />
+      )}
       {tab === 'products' && renderProducts()}
       {tab === 'users' && renderUsers()}
       {tab === 'leads' && renderLeads()}
@@ -2915,6 +3024,63 @@ export default function RootMandatePanel(props: RootMandatePanelProps) {
       {tab === 'homepage' && renderHomepage()}
       {tab === 'settings' && renderSettings()}
       {tab === 'logs' && renderLogs()}
+
+      {/* Per-Company Module Feature Flags Modal */}
+      {featureFlagsCompany && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b bg-gray-50 flex items-center justify-between">
+              <div>
+                <div className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-purple-600" />
+                  {t('Company Module Feature Flags')}
+                </div>
+                <div className="text-[11px] text-gray-500">{featureFlagsCompany.name}</div>
+              </div>
+              <button onClick={() => setFeatureFlagsCompany(null)} className="p-1 rounded hover:bg-gray-200 text-gray-500 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-2.5 max-h-[65vh] overflow-y-auto">
+              <p className="text-[11px] text-gray-500 mb-2">
+                {t('Toggle which platform modules are enabled for this tenant company.')}
+              </p>
+              {ALL_TOGGLEABLE_FEATURE_FLAGS.map(flag => {
+                const cid = String(featureFlagsCompany.id);
+                const disabledList = settings.companyFeatureFlags?.[cid] || [];
+                const isEnabled = !disabledList.includes(flag.id);
+                return (
+                  <label key={flag.id} className="flex items-center justify-between p-2.5 rounded-xl border border-gray-200 hover:bg-gray-50 cursor-pointer">
+                    <span className="text-xs font-bold text-gray-800">{t(flag.label)}</span>
+                    <input
+                      type="checkbox"
+                      checked={isEnabled}
+                      onChange={() => {
+                        const nextDisabled = isEnabled
+                          ? Array.from(new Set([...disabledList, flag.id]))
+                          : disabledList.filter(k => k !== flag.id);
+                        updateSettings({
+                          companyFeatureFlags: {
+                            ...(settings.companyFeatureFlags || {}),
+                            [cid]: nextDisabled
+                          }
+                        });
+                        logAction('Feature Flags Updated', `${isEnabled ? 'Disabled' : 'Enabled'} ${flag.id} for company ${featureFlagsCompany.name}`);
+                      }}
+                      className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            <div className="px-5 py-3 border-t bg-gray-50 flex justify-end">
+              <button onClick={() => setFeatureFlagsCompany(null)} className="px-4 py-2 bg-brand text-white rounded-lg text-xs font-bold cursor-pointer">
+                {t('Done')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Confirm modal */}
       {confirmTarget && (

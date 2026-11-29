@@ -13,7 +13,7 @@ interface Props {
   onOpenItem?: (n: AppNotification) => void;
 }
 
-const ICONS: Record<AppNotification['type'], React.ElementType> = {
+const ICONS: Partial<Record<AppNotification['type'], React.ElementType>> = {
   flash_sale: Zap,
   order_update: ShoppingBag,
   new_message: MessageCircle,
@@ -25,7 +25,7 @@ const ICONS: Record<AppNotification['type'], React.ElementType> = {
   general: Info
 };
 
-const ICON_CLS: Record<AppNotification['type'], string> = {
+const ICON_CLS: Partial<Record<AppNotification['type'], string>> = {
   flash_sale: 'text-red-500 bg-red-500/15',
   order_update: 'text-emerald-500 bg-emerald-500/15',
   new_message: 'text-blue-500 bg-blue-500/15',

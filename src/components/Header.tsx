@@ -7,6 +7,18 @@ import { Settings as SettingsIcon, Menu, Bell, Sun, Moon, Store as StoreIcon, Gl
 import { isBluetoothPrinterConnected } from '../utils/escposPrinter';
 import SyncStatusDot from './SyncStatusDot';
 import { sameId } from '../utils/idUtils';
+import {
+  getAllowedStoresForUser,
+  getUserAssignedBranchIds,
+  getUserAssignedStoreIds,
+  isCompanyAdminRole,
+  isSuperScopeRole,
+  isUserStoreLocked,
+} from '../utils/rbacHelper';
+import {
+  getAvailableNotificationTypesForRole,
+  resolveNotificationRole,
+} from '../utils/pushTargeting';
 
 interface HeaderProps {
   currentPage: string;
@@ -27,19 +39,17 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onOpenGame?: () => void;
   onNavigate?: (page: string) => void;
+  onNotificationClick?: (notif: AppNotification) => void;
   language: 'en' | 'sw' | 'fr' | 'es';
   onLanguageChange?: (lang: 'en' | 'sw' | 'fr' | 'es') => void;
   appNotifications?: AppNotification[];
-  onMarkNotificationRead?: (id: number) => void;
+  onMarkNotificationRead?: (id: number, notif?: AppNotification) => void;
   onMarkAllNotificationsRead?: (companyId: number | string | null) => void;
+  previewingTenantName?: string | null;
+  onExitTenantPreview?: () => void;
 }
 
-// SUPER-ADMIN GLOBAL SCOPE: true for the root accounts and any company-less super role
-// ('Super Admin' / 'superadmin' / 'super_admin'). A global super admin is NEVER a
-// single-company operator — every selector below must treat them as cross-company.
-const isSuperScopeUser = (u: User | null): boolean =>
-  !!u && (u.isRoot === true || u.username === 'root_mandate' || u.username === 'superadmin' ||
-    ['Super Admin', 'superadmin', 'super_admin', 'super admin'].includes(String(u.role || '').trim()));
+const isSuperScopeUser = (u: User | null): boolean => isSuperScopeRole(u);
 
 export default function Header({
   currentPage,
@@ -60,14 +70,18 @@ export default function Header({
   onToggleTheme,
   onOpenGame,
   onNavigate,
+  onNotificationClick,
   language,
   onLanguageChange,
   appNotifications = [],
   onMarkNotificationRead,
-  onMarkAllNotificationsRead
+  onMarkAllNotificationsRead,
+  previewingTenantName,
+  onExitTenantPreview
 }: HeaderProps) {
   const isSuperAdmin = isSuperScopeUser(currentUser);
-  const isAdmin = currentUser?.role === 'Admin' || isSuperAdmin;
+  const isAdmin = isCompanyAdminRole(currentUser);
+  const isStoreLocked = isUserStoreLocked(currentUser);
   const userInitial = (currentUser?.name?.[0] || currentUser?.username?.[0] || 'U').toUpperCase();
 
   const [showNotifDropdown, setShowNotifDropdown] = useState<boolean>(false);
@@ -85,14 +99,75 @@ export default function Header({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [showNotifDropdown]);
 
-  // Company-isolated notifications (Super admin in global view sees all)
+  // Strict targeted notification isolation per receiving user (newest first)
   const companyNotifications = useMemo(() => {
-    return (appNotifications || []).filter(n => {
-      if (isSuperAdmin && (currentCompanyId === 0 || currentCompanyId === '0' || !currentCompanyId)) return true;
-      if (!currentCompanyId) return true;
-      return n.companyId != null && sameId(n.companyId, currentCompanyId);
-    });
-  }, [appNotifications, isSuperAdmin, currentCompanyId]);
+    if (!currentUser) return [];
+    const recipientRole = resolveNotificationRole(currentUser);
+    const allowedRoleTypes = new Set<string>([
+      ...getAvailableNotificationTypesForRole(currentUser),
+      'flash_sale',
+      'order_update',
+      'new_message',
+      'dispute',
+      'general',
+      'offer_update',
+      'deal_update',
+      'installment_update',
+      'review',
+    ]);
+    const isRootInPreview = Boolean(currentUser.isRoot && previewingTenantName && currentCompanyId);
+    const userBranchIds = getUserAssignedBranchIds(currentUser);
+    const userStoreIds = getUserAssignedStoreIds(currentUser);
+
+    return (appNotifications || [])
+      .filter(n => {
+        if (!n) return false;
+        // Root Mandate in Preview Mode inspecting a tenant company
+        if (isRootInPreview && n.companyId != null && sameId(n.companyId, currentCompanyId)) {
+          return true;
+        }
+        // Explicit user-targeted notification: strictly show ONLY to that user
+        if (n.toUserId != null && String(n.toUserId) !== '') {
+          return sameId(n.toUserId, currentUser.id);
+        }
+        // Role event guard
+        if (!allowedRoleTypes.has(String(n.type))) return false;
+
+        if (recipientRole === 'Super Admin') {
+          return ['company_registered', 'expansion_submitted', 'expansion_approved', 'expansion_rejected', 'system_error', 'user_added'].includes(String(n.type));
+        }
+        const userCo = currentUser.companyId ?? currentCompanyId;
+        if (!userCo || !n.companyId || !sameId(n.companyId, userCo)) return false;
+
+        if (recipientRole === 'Admin') return true;
+
+        if (recipientRole === 'Branch Administrator') {
+          if (n.branchId != null && userBranchIds.length > 0) {
+            return userBranchIds.some(bid => sameId(bid, n.branchId));
+          }
+          if (n.storeId != null && userBranchIds.length > 0) {
+            const st = stores.find(s => sameId(s.id, n.storeId));
+            return st ? userBranchIds.some(bid => sameId(bid, st.branchId)) : false;
+          }
+          return true;
+        }
+
+        if (recipientRole === 'Store Admin' || recipientRole === 'Retailer' || recipientRole === 'Wholesaler') {
+          if (n.storeId != null && userStoreIds.length > 0) {
+            return userStoreIds.some(sid => sameId(sid, n.storeId));
+          }
+          return false;
+        }
+
+        if (recipientRole === 'Agent') {
+          return n.agentId != null && sameId(n.agentId, currentUser.id);
+        }
+
+        return false;
+      })
+      .slice()
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  }, [appNotifications, currentUser, currentCompanyId, previewingTenantName, stores]);
 
   const unreadNotifs = useMemo(() => companyNotifications.filter(n => !n.isRead), [companyNotifications]);
   const unreadCount = unreadNotifs.length;
@@ -160,30 +235,13 @@ export default function Header({
 
   let availableStores = inGlobalView
     ? stores.filter(s => !s.isDeleted)
-    : stores.filter(s => {
-        if (currentBranchId) return sameId(s.branchId, currentBranchId) && !s.isDeleted;
-        const branch = branches.find(b => sameId(b.id, s.branchId));
-        return branch && sameId(branch.companyId, (currentUser?.companyId || currentCompanyId)) && !s.isDeleted;
+    : getAllowedStoresForUser({
+        user: currentUser,
+        stores,
+        branches,
+        activeCompanyId: currentCompanyId,
+        activeBranchId: currentBranchId
       });
-
-  if (!inGlobalView && currentUser && !isSuperScopeUser(currentUser)) {
-    const userCompanyBranchIds = branches
-      .filter(b => sameId(b.companyId, (currentUser.companyId || currentCompanyId)) && !b.isDeleted)
-      .map(b => b.id);
-    availableStores = availableStores.filter(s => userCompanyBranchIds.includes(s.branchId));
-
-    // Lock operators to assigned store ONLY if explicitly set and user is NOT Wholesaler or Admin
-    const roleLower = String(currentUser.role || '').toLowerCase();
-    const isUnlockedRole = roleLower === 'wholesaler' || ['admin', 'administrator', 'company administrator', 'super admin'].includes(roleLower);
-    if (!isUnlockedRole) {
-      if (currentUser.storeId) {
-        availableStores = availableStores.filter(s => sameId(s.id, currentUser.storeId));
-      } else if (currentUser.branchId) {
-        // Store=None → Branch/Store administrators access ALL stores in their branch.
-        availableStores = availableStores.filter(s => sameId(s.branchId, currentUser.branchId));
-      }
-    }
-  }
 
   // --- SUBSCRIPTION / DEMO ALERT BANNERS ---
   const activeUserCompany = companies.find(c => sameId(c.id, (currentCompanyId || currentUser?.companyId)));
@@ -230,19 +288,35 @@ export default function Header({
         </div>
       )}
 
-      <header className="min-h-[56px] md:h-[56px] bg-brand text-white flex flex-col md:flex-row md:items-center px-3 lg:px-5 py-2 md:py-0 gap-2 md:gap-3 shadow-sm flex-shrink-0 z-20 no-print">
-      <div className="flex items-center justify-between w-full md:w-auto flex-1 md:flex-none">
-        <div className="flex items-center gap-3">
+      {previewingTenantName && onExitTenantPreview && (
+        <div className="no-print flex items-center justify-between gap-3 px-4 py-1.5 bg-indigo-600 text-white text-[11px] font-black">
+          <span className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse"></span>
+            {t('Previewing Tenant View as Company Admin')}: {previewingTenantName}
+          </span>
+          <button
+            type="button"
+            onClick={onExitTenantPreview}
+            className="px-3 py-0.5 rounded-full bg-white text-indigo-900 hover:bg-amber-300 font-black text-[10px] uppercase transition"
+          >
+            {t('Exit Preview Mode')}
+          </button>
+        </div>
+      )}
+
+      <header className="min-h-[56px] md:h-[56px] bg-brand text-white flex flex-col md:flex-row md:items-center px-3 lg:px-5 py-2 md:py-0 gap-2 md:gap-4 shadow-sm flex-shrink-0 z-20 no-print">
+      <div className="flex items-center justify-between w-full md:w-auto flex-1 md:flex-none min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {/* Mobile Toggle Button */}
           <button
             onClick={onToggleMobileSidebar}
-            className="lg:hidden p-1.5 hover:bg-white/10 rounded"
+            className="lg:hidden p-1.5 hover:bg-white/10 rounded shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
 
           {/* Page Title */}
-          <h1 className="font-semibold text-[15px] lg:text-base truncate">
+          <h1 className="font-semibold text-sm lg:text-[15px] truncate max-w-[145px] xl:max-w-[190px]" title={t(pageTitle)}>
             {t(pageTitle)}
           </h1>
         </div>
@@ -296,15 +370,15 @@ export default function Header({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3 ml-auto w-full md:w-auto justify-between md:justify-end">
+      <div className="flex items-center gap-2 ml-auto w-full md:w-auto justify-between md:justify-end min-w-0">
         {/* Dynamic Context Selector Hub */}
-        <div className="flex items-center gap-1.5 bg-white/10 rounded-lg p-1 border border-white/20 text-xs text-white w-full md:w-auto overflow-x-auto whitespace-nowrap scrollbar-none max-w-full shrink-0">
+        <div className="flex items-center gap-1 bg-white/10 rounded-lg p-1 border border-white/20 text-xs text-white w-full md:w-auto overflow-x-auto whitespace-nowrap scrollbar-none max-w-full shrink-0">
           {/* Company Context Select */}
           {isSuperAdmin && (
             <select
               value={inGlobalView ? 0 : (currentCompanyId || '')}
               onChange={(e) => onContextChange('company', e.target.value)}
-              className="bg-transparent text-white text-xs px-2 py-1 outline-none border-none cursor-pointer font-medium shrink-0"
+              className="bg-transparent text-white text-xs px-1.5 py-1 outline-none border-none cursor-pointer font-medium shrink-0 max-w-[115px] xl:max-w-[140px] truncate"
             >
               {inGlobalView ? (
                 <option key="__hdr_global_view__" value={0} className="text-gray-900 bg-white font-bold">{t('Global View (All Companies)')}</option>
@@ -321,12 +395,12 @@ export default function Header({
             </select>
           )}
 
-          {/* Branch Context Select */}
-          {(isAdmin || currentUser?.role === 'Wholesaler') && (
+          {/* Branch Context Select (Only for Company Admin / Super Admin or unlocked multi-branch roles) */}
+          {isAdmin && !isStoreLocked && (
             <select
               value={currentBranchId || ''}
               onChange={(e) => onContextChange('branch', e.target.value)}
-              className="bg-transparent text-white text-xs px-2 py-1 outline-none border-none cursor-pointer font-medium shrink-0"
+              className="bg-transparent text-white text-xs px-1.5 py-1 outline-none border-none cursor-pointer font-medium shrink-0 max-w-[110px] xl:max-w-[140px] truncate"
             >
               {availableBranches.map((b, bIdx) => (
                 <option key={b.id != null ? `hdr-br-${b.id}-${bIdx}` : `hdr-br-${bIdx}`} value={b.id} className="text-gray-900 bg-white font-medium">{b.name}</option>
@@ -341,7 +415,7 @@ export default function Header({
               <select
                 value={currentStoreId != null ? String(currentStoreId) : (availableStores[0]?.id != null ? String(availableStores[0].id) : '')}
                 onChange={(e) => onContextChange('store', e.target.value)}
-                className="bg-transparent text-white text-xs px-2 py-1 outline-none border-none cursor-pointer font-medium shrink-0 max-w-[140px] md:max-w-[180px] truncate"
+                className="bg-transparent text-white text-xs px-1.5 py-1 outline-none border-none cursor-pointer font-medium shrink-0 max-w-[115px] xl:max-w-[145px] truncate"
                 title={t('Select Store')}
               >
                 {availableStores.map((s, sIdx) => (
@@ -356,7 +430,7 @@ export default function Header({
               </select>
             ) : availableStores.length === 1 ? (
               <span
-                className="text-white text-xs px-2 py-1 font-medium shrink-0 max-w-[140px] md:max-w-[180px] truncate"
+                className="text-white text-xs px-1.5 py-1 font-medium shrink-0 max-w-[115px] xl:max-w-[145px] truncate"
                 title={availableStores[0].name}
               >
                 {availableStores[0].name}
@@ -374,7 +448,7 @@ export default function Header({
         </div>
 
         {/* Desktop-only action controls & user status badge */}
-        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+        <div className="hidden md:flex items-center gap-2 shrink-0">
           {/* Bluetooth Thermal Printer Indicator */}
           {btConnected && (
             <div className="flex items-center gap-1 text-[11px] bg-blue-500/20 text-blue-200 border border-blue-400/30 px-2 py-1 rounded-full font-bold">
@@ -437,14 +511,14 @@ export default function Header({
               {userInitial}
             </div>
             <div className="flex flex-col text-left">
-              <span className="text-white font-bold leading-tight">{currentUser?.username || currentUser?.name || 'User'}</span>
+              <span className="text-white font-bold leading-tight truncate max-w-[90px] xl:max-w-[120px]">{currentUser?.username || currentUser?.name || 'User'}</span>
               <span className="text-gray-200 text-[10px] leading-tight font-medium">{currentUser ? t(currentUser.role) : 'Offline'}</span>
             </div>
             {isAdmin && (
               <button
                 onClick={onOpenSettings}
                 type="button"
-                className="ml-1 p-1 rounded-full bg-white/20 hover:bg-white/40 transition text-white shrink-0"
+                className="ml-0.5 p-1 rounded-full bg-white/20 hover:bg-white/40 transition text-white shrink-0"
                 title={t('System Settings')}
               >
                 <SettingsIcon className="w-3.5 h-3.5" />
@@ -463,10 +537,10 @@ export default function Header({
           <div className="p-3.5 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-amber-400" />
-              <span className="font-bold text-sm tracking-tight">{t('Arifa za Mfanyabiashara')}</span>
+              <span className="font-bold text-sm tracking-tight">{t('Notifications')}</span>
               {unreadCount > 0 && (
-                <span className="bg-rose-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">
-                  {unreadCount} {t('Mpya')}
+                <span className="bg-rose-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full tabular-nums">
+                  {unreadCount} {t('New')}
                 </span>
               )}
             </div>
@@ -477,7 +551,7 @@ export default function Header({
                 className="text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 transition cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
-                <span>{t('Weka Zote Zimesomwa')}</span>
+                <span>{t('Mark All as Read')}</span>
               </button>
             )}
           </div>
@@ -486,23 +560,27 @@ export default function Header({
             {companyNotifications.length === 0 ? (
               <div className="p-8 text-center text-slate-400 text-xs">
                 <Bell className="w-8 h-8 text-slate-300 mx-auto mb-2 opacity-50" />
-                <p className="font-medium text-slate-700">{t('Hakuna arifa mpya kwa sasa.')}</p>
-                <p className="text-[10px] text-slate-400 mt-1">Matendo yote ya wanunuzi nje ya duka (maagizo mapya, nunua pamoja, lipa pole pole, maoni) yatatokea hapa kiotomatiki.</p>
+                <p className="font-medium text-slate-700">{t('No notifications yet.')}</p>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {t('Relevant updates for your assigned company, branch, and store will appear here.')}
+                </p>
               </div>
             ) : (
               companyNotifications.slice(0, 30).map((notif) => {
                 const getNotifIcon = () => {
                   switch (notif.type) {
+                    case 'new_sales_order':
                     case 'order_update':
+                    case 'marketplace_order_status':
                       return <ShoppingCart className="w-4 h-4 text-emerald-600" />;
+                    case 'customer_payment':
                     case 'deal_update':
-                      return <HandCoins className="w-4 h-4 text-amber-600" />;
                     case 'installment_update':
-                      return <HandCoins className="w-4 h-4 text-blue-600" />;
                     case 'offer_update':
-                      return <HandCoins className="w-4 h-4 text-indigo-600" />;
+                      return <HandCoins className="w-4 h-4 text-amber-600" />;
                     case 'review':
                       return <Star className="w-4 h-4 text-amber-500 fill-amber-400" />;
+                    case 'team_chat_message':
                     case 'new_message':
                       return <MessageSquare className="w-4 h-4 text-purple-600" />;
                     default:
@@ -512,16 +590,18 @@ export default function Header({
 
                 const getBadgeBg = () => {
                   switch (notif.type) {
+                    case 'new_sales_order':
                     case 'order_update':
+                    case 'marketplace_order_status':
                       return 'bg-emerald-50 border-emerald-200';
+                    case 'customer_payment':
                     case 'deal_update':
                       return 'bg-amber-50 border-amber-200';
                     case 'installment_update':
                       return 'bg-blue-50 border-blue-200';
                     case 'offer_update':
                       return 'bg-indigo-50 border-indigo-200';
-                    case 'review':
-                      return 'bg-yellow-50 border-yellow-200';
+                    case 'team_chat_message':
                     case 'new_message':
                       return 'bg-purple-50 border-purple-200';
                     default:
@@ -529,14 +609,21 @@ export default function Header({
                   }
                 };
 
+                const contextScope = [notif.companyName, notif.branchName, notif.storeName]
+                  .filter(Boolean)
+                  .join(' · ');
+
                 return (
                   <div
                     key={notif.id}
                     onClick={() => {
                       if (!notif.isRead && onMarkNotificationRead) {
-                        onMarkNotificationRead(notif.id);
+                        onMarkNotificationRead(notif.id, notif);
                       }
-                      if (notif.data?.url && onNavigate) {
+                      if (onNotificationClick) {
+                        onNotificationClick(notif);
+                        setShowNotifDropdown(false);
+                      } else if (notif.data?.url && onNavigate) {
                         onNavigate(notif.data.url);
                         setShowNotifDropdown(false);
                       }
@@ -560,11 +647,16 @@ export default function Header({
                       <p className="text-xs text-slate-600 line-clamp-2 mt-0.5 leading-snug">
                         {notif.message}
                       </p>
+                      {contextScope && (
+                        <div className="text-[10px] font-semibold text-slate-500 mt-0.5 truncate">
+                          {contextScope}
+                        </div>
+                      )}
                       <div className="flex items-center justify-between mt-1 text-[10px] text-slate-400">
                         <span>{formatRelativeTime(notif.createdAt)}</span>
-                        {notif.data?.url && (
+                        {(notif.data?.url || (notif.data as any)?.page) && (
                           <span className="text-brand hover:underline font-bold flex items-center gap-0.5">
-                            Fungua <ExternalLink className="w-2.5 h-2.5" />
+                            Open <ExternalLink className="w-2.5 h-2.5" />
                           </span>
                         )}
                       </div>
@@ -574,10 +666,22 @@ export default function Header({
               })
             )}
           </div>
-          <div className="p-2.5 bg-slate-50 border-t border-slate-100 text-center">
+          <div className="p-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between px-3.5">
             <span className="text-[11px] text-slate-500 font-medium">
-              {t('Arifa hizi zinatoka kwa wateja nje ya mfumo (Marketplace).')}
+              {t('Targeted notifications only')}
             </span>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifDropdown(false);
+                  onNavigate('profile');
+                }}
+                className="text-[11px] font-bold text-brand hover:underline"
+              >
+                {t('Notification Settings')}
+              </button>
+            )}
           </div>
         </div>
       )}

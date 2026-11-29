@@ -65,7 +65,7 @@ import { clientsClaim } from 'workbox-core';
 // SKIP_WAITING message) does the new SW activate and purge stale caches, so
 // unsaved work / open sessions are never lost to a silent forced reload.
 // ---------------------------------------------------------------------------
-const BUILD_VERSION = '2026-09-08-33';
+const BUILD_VERSION = '2026-11-28-01';
 const BUILD_META_CACHE = 'build-meta';
 const readBuildVersion = async (): Promise<string | null> => {
   try {
@@ -348,6 +348,119 @@ self.addEventListener('unhandledrejection', (event) => {
       }
     } catch (e) {
       console.warn('[SW] tile runtime route failed:', e);
+    }
+
+    // ---------------------------------------------------------------------------
+    // WEB PUSH NOTIFICATIONS (Facebook-style background delivery & deep-link click)
+    // Strictly stateless (zero IndexedDB access) — relies on Cache Storage & fetch.
+    // ---------------------------------------------------------------------------
+    try {
+      self.addEventListener('push', (event: PushEvent) => {
+        const showTask = async () => {
+          let payload: any = {};
+          try {
+            if (event.data) {
+              payload = event.data.json();
+            }
+          } catch {
+            try {
+              const rawText = event.data ? event.data.text() : '';
+              payload = { title: 'TradeCore Update', body: rawText };
+            } catch {
+              payload = { title: 'TradeCore Update', body: 'You have a new notification.' };
+            }
+          }
+
+          const title = String(payload.title || 'TradeCore Notification').slice(0, 120);
+          const body = String(payload.body || payload.message || '').slice(0, 320);
+          const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+          const tag = String(payload.tag || data.notificationId || data.relatedId || `tc-${Date.now()}`);
+          const silent = Boolean(payload.silent);
+
+          await self.registration.showNotification(title, {
+            body,
+            icon: payload.icon || '/icon-192.png',
+            badge: payload.badge || '/icon-192.png',
+            tag,
+            silent,
+            renotify: true,
+            data: {
+              ...data,
+              url: data.url || payload.url || '/',
+              page: data.page || payload.page || 'dashboard',
+              relatedId: data.relatedId || payload.relatedId || '',
+              notificationId: data.notificationId || payload.notificationId || '',
+              toUserId: data.toUserId || payload.toUserId || '',
+              timestamp: payload.timestamp || new Date().toISOString(),
+            },
+          });
+        };
+
+        event.waitUntil(showTask().catch(() => {}));
+      });
+
+      self.addEventListener('notificationclick', (event: NotificationEvent) => {
+        event.notification.close();
+        const rawData = (event.notification.data || {}) as Record<string, any>;
+        const targetPage = String(rawData.page || 'dashboard');
+        const relatedId = String(rawData.relatedId || '');
+        const notificationId = String(rawData.notificationId || '');
+        const toUserId = String(rawData.toUserId || '');
+
+        const params = new URLSearchParams();
+        if (targetPage) params.set('notif_page', targetPage);
+        if (relatedId) params.set('notif_related_id', relatedId);
+        if (notificationId) params.set('notif_id', notificationId);
+        if (rawData.conversationId) params.set('notif_conv_id', String(rawData.conversationId));
+        const targetUrl = `/?${params.toString()}`;
+
+        const handleClick = async () => {
+          // Record click telemetry on server best-effort
+          if (notificationId || toUserId) {
+            try {
+              await fetch('/api/push/ack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  notificationId,
+                  userId: toUserId,
+                  action: 'click',
+                }),
+              }).catch(() => {});
+            } catch {}
+          }
+
+          const windowClients = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          });
+
+          for (const client of windowClients) {
+            try {
+              if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+                await client.focus();
+                client.postMessage({
+                  type: 'NOTIFICATION_CLICK',
+                  page: targetPage,
+                  relatedId,
+                  notificationId,
+                  conversationId: rawData.conversationId || null,
+                  data: rawData,
+                });
+                return;
+              }
+            } catch {}
+          }
+
+          if (self.clients.openWindow) {
+            await self.clients.openWindow(targetUrl);
+          }
+        };
+
+        event.waitUntil(handleClick().catch(() => {}));
+      });
+    } catch (e) {
+      console.warn('[SW] push listener setup failed:', e);
     }
 
     // ---------------------------------------------------------------------------

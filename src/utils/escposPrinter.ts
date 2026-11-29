@@ -173,7 +173,7 @@ export async function sendEscPosBytes(data: Uint8Array): Promise<boolean> {
  */
 export function buildReceiptEscPosBuffer(
   salesOrder: any,
-  store: { name: string; location?: string; phone?: string },
+  store: { name: string; location?: string; phone?: string; branchName?: string; branchPhone?: string; companyName?: string; companyPhone?: string },
   customer: { name: string; phone?: string; balance?: number },
   currencySymbol: string = '$',
   options: PrinterOptions = { paperWidth: '80mm', autoCut: true, openCashDrawer: true }
@@ -199,11 +199,13 @@ export function buildReceiptEscPosBuffer(
 
   // Header (Centered, Bold, Double Size)
   push(CMD.ALIGN_CENTER, CMD.BOLD_ON, CMD.TEXT_DOUBLE_SIZE);
-  printStr(store.name || 'STORE RECEIPT');
+  printStr(store.companyName || store.name || 'STORE RECEIPT');
   push(CMD.TEXT_NORMAL, CMD.BOLD_OFF);
 
+  if (store.companyName && store.name) printStr(`Store: ${store.name}`);
   if (store.location) printStr(store.location);
-  if (store.phone) printStr(`Tel: ${store.phone}`);
+  if (store.branchName) printStr(`Branch: ${store.branchName}`);
+  if (store.companyPhone) printStr(`Tel: ${store.companyPhone}`);
   printStr('-'.repeat(maxChars));
 
   // Receipt Info
@@ -241,6 +243,12 @@ export function buildReceiptEscPosBuffer(
   push(CMD.BOLD_OFF, CMD.ALIGN_CENTER);
 
   printStr('-'.repeat(maxChars));
+  if (store.phone || store.branchPhone) {
+    printStr('CUSTOMER ASSISTANCE / SUPPORT:');
+    if (store.phone) printStr(`Store Tel: ${store.phone}`);
+    if (store.branchPhone) printStr(`Branch Tel: ${store.branchPhone}`);
+    printStr('-'.repeat(maxChars));
+  }
   printStr('Thank you for your business!');
   printStr('Please keep this receipt for reference.');
   printStr('-'.repeat(maxChars));

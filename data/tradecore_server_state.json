@@ -1,7 +1,282 @@
 {
   "inMemoryPhpState": {
-    "lastUpdated": "2026-10-23T13:43:39.846Z",
+    "lastUpdated": "2026-11-29T06:44:31.781Z",
     "securityLogs": [
+      {
+        "id": "SECLOG-1795934665772",
+        "username": "test_superadmin",
+        "status": "Success",
+        "ipAddress": "34.34.246.226",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-29T06:44:25.772Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795934608687",
+        "username": "test_coadmin",
+        "status": "Success",
+        "ipAddress": "34.34.246.226",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-29T06:43:28.687Z",
+        "deviceRecognized": true,
+        "companyId": 1
+      },
+      {
+        "id": "SECLOG-1795932228414",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "41.59.28.127",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5FF5B90F]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-29T06:03:48.414Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795797281787",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.195",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T16:34:41.787Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795797139224",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.195",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T16:32:19.224Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795797007203",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.195",
+        "browserFingerprint": "Desktop Station (1280x720, UTC) [FP-FEB508A]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T16:30:07.203Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795771034407",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:17:14.407Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795770964454",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:16:04.454Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795770891074",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:14:51.074Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795770832388",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:13:52.388Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795770719811",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:11:59.811Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795770260392",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T09:04:20.392Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795769996658",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T08:59:56.658Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795769789320",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T08:56:29.320Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795769730150",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.252",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-27T08:55:30.150Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795702025413",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.99",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-26T14:07:05.413Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795701979245",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.99",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-26T14:06:19.245Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795701944987",
+        "username": "admin",
+        "status": "Failed",
+        "ipAddress": "34.34.246.99",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-26T14:05:44.987Z",
+        "failureReason": "User account not found in system database.",
+        "deviceRecognized": false
+      },
+      {
+        "id": "SECLOG-1795682222615",
+        "username": "superadmin",
+        "status": "Success",
+        "ipAddress": "34.34.246.92",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-26T08:37:02.615Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795682157729",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "196.249.102.232",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-26T08:35:57.729Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795677888958",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.92",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-26T07:24:48.958Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795639773281",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.253",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-25T20:49:33.281Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795639639739",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.253",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-25T20:47:19.739Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795639584659",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "34.34.246.253",
+        "browserFingerprint": "Desktop Station (1440x900, UTC) [FP-273C49C0]",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.8059.12 Safari/537.36",
+        "timestamp": "2026-11-25T20:46:24.659Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795639508401",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "Session IP (ais-dev-7udrgaq675veaf7m6qcyca-882464151384.europe-west2.run.app)",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-25T20:45:08.401Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
       {
         "id": "SECLOG-1792762930724",
         "username": "root_mandate",
@@ -125,12 +400,56 @@
         "timestamp": "2026-10-05T15:28:39.861Z",
         "deviceRecognized": true,
         "companyId": null
+      },
+      {
+        "id": "SECLOG-1795638996457",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "41.59.28.48",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-25T20:36:36.457Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795681419307",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "196.249.102.232",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-26T08:23:39.307Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795680666738",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "196.249.102.232",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-26T08:11:06.738Z",
+        "deviceRecognized": true,
+        "companyId": null
+      },
+      {
+        "id": "SECLOG-1795679143744",
+        "username": "root_mandate",
+        "status": "Success",
+        "ipAddress": "196.249.102.232",
+        "browserFingerprint": "Desktop Station (1366x768, Africa/Nairobi) [FP-5C7F2930]",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+        "timestamp": "2026-11-26T07:45:43.744Z",
+        "deviceRecognized": true,
+        "companyId": null
       }
     ],
     "companies": [
       {
         "id": 1,
-        "company_id": 1,
+        "company_id": "1",
         "name": "Alpha Global Retail Corp",
         "logo_url": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
         "logoUrl": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
@@ -149,11 +468,12 @@
         "exchangeRate": 1,
         "theme_color": "#c41e3a",
         "themeColor": "#c41e3a",
-        "updated_at": 1791215604
+        "updated_at": 1795934668,
+        "extraBranchSlots": 1
       },
       {
         "id": 2,
-        "company_id": 2,
+        "company_id": "2",
         "name": "Beta Distributors Ltd",
         "logo_url": "https://images.unsplash.com/photo-1542744094-3a31f103e35f?w=120&auto=format&fit=crop&q=60",
         "logoUrl": "https://images.unsplash.com/photo-1542744094-3a31f103e35f?w=120&auto=format&fit=crop&q=60",
@@ -166,11 +486,17 @@
         "tinNumber": "200-300-400",
         "subscriptionApproved": true,
         "isVerified": true,
-        "isMarketplaceActive": true
+        "isMarketplaceActive": true,
+        "theme_color": "#c41e3a",
+        "themeColor": "#c41e3a",
+        "language": "en",
+        "currency": "USD",
+        "exchangeRate": 1,
+        "updated_at": 1795934668
       },
       {
         "id": 3,
-        "company_id": 3,
+        "company_id": "3",
         "name": "Apex Commercial Holdings",
         "logo_url": "https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=120&auto=format&fit=crop&q=60",
         "logoUrl": "https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=120&auto=format&fit=crop&q=60",
@@ -189,7 +515,7 @@
         "exchangeRate": 1,
         "theme_color": "#c41e3a",
         "themeColor": "#c41e3a",
-        "updated_at": 1791215568
+        "updated_at": 1795934668
       },
       {
         "id": "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
@@ -1017,9 +1343,55 @@
         "wholesaler",
         "retailer",
         "admin"
-      ]
+      ],
+      "receiptConfigsByCompany": {
+        "1": {
+          "companyId": "1",
+          "companyName": "Alpha Global Retail Corp",
+          "address": "Kariakoo, Ilala, Dar es Salaam",
+          "phone": "+255747876653",
+          "email": "",
+          "tinNumber": "100-200-300",
+          "logo": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
+          "isConfigured": true,
+          "configuredBy": "Root Mandate",
+          "configuredAt": "2026-11-25T20:48:23.574Z",
+          "updatedAt": "2026-11-25T20:48:23.574Z"
+        }
+      },
+      "expansionPricing": {
+        "extraBranchPriceTzs": 20000,
+        "extraStorePriceTzs": 10000
+      },
+      "expansionPaymentRequests": [
+        {
+          "id": "EXP-1795934639424-FX0P",
+          "type": "extra_branch",
+          "companyId": 1,
+          "companyName": "Alpha Global Retail Corp",
+          "branchId": null,
+          "amount": 7.69,
+          "amountTzs": 20000,
+          "currencyCode": "USD",
+          "exchangeRateUsed": 2600,
+          "paymentMethod": "M-Pesa",
+          "transactionId": "MPESA-UI-777",
+          "status": "Approved",
+          "requestedById": 9901,
+          "requestedByName": "Test Company Admin",
+          "requestedByRole": "Admin",
+          "paidByName": "Test Company Admin",
+          "requestedAt": "2026-11-29T06:43:59.424Z",
+          "oldLimit": 5,
+          "newLimit": 6,
+          "decidedAt": "2026-11-29T06:44:27.982Z",
+          "decidedBy": "Test Root Mandate",
+          "receiptNumber": "EXP-RCP-20261129-TRUO"
+        }
+      ],
+      "globalPushEnabled": true
     },
-    "_clientBaseVersion": 1791217415129,
+    "_clientBaseVersion": 1795934668024,
     "users": [
       {
         "id": 4,
@@ -1157,9 +1529,206 @@
         "mustChangePassword": false,
         "reset_password": false,
         "updated_at": 1791216136282
+      },
+      {
+        "id": 9901,
+        "username": "test_coadmin",
+        "password": "sha256$cccfb093b640cda988fda8198203f8132ea617e81f76af5f27305a32eedfd5f7",
+        "role": "Admin",
+        "name": "Test Company Admin",
+        "email": "testadmin@alpha.local",
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "status": "Active",
+        "firstLogin": false,
+        "createdAt": "2026-11-29T06:43:09.181Z",
+        "allowedPages": [
+          "dashboard",
+          "branches",
+          "stores",
+          "companies",
+          "sales-order",
+          "purchase-order",
+          "stock-items",
+          "expenses",
+          "quotations",
+          "sales-returns",
+          "profile",
+          "customers",
+          "suppliers",
+          "categories",
+          "taxes"
+        ]
+      },
+      {
+        "id": 9902,
+        "username": "test_superadmin",
+        "password": "sha256$cccfb093b640cda988fda8198203f8132ea617e81f76af5f27305a32eedfd5f7",
+        "role": "Super Admin",
+        "isRoot": true,
+        "name": "Test Root Mandate",
+        "email": "root@tradecore.local",
+        "companyId": null,
+        "branchId": null,
+        "storeId": null,
+        "status": "Active",
+        "firstLogin": false,
+        "createdAt": "2026-11-29T06:43:09.181Z"
       }
     ],
-    "stockItems": [],
+    "stockItems": [
+      {
+        "id": 1,
+        "companyId": 1,
+        "name": "Sony WH-1000XM5",
+        "code": "SONY-WH5-BLK",
+        "category": "Electronics",
+        "stock": {
+          "1": 5,
+          "2": 5,
+          "3": 2,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 280,
+        "retailPrice": 399,
+        "wholesalePrice": 349,
+        "lowStockQty": 10,
+        "unit": "Package",
+        "expiryDate": "2026-12-09"
+      },
+      {
+        "id": 2,
+        "companyId": 1,
+        "name": "Mahindi (Maize) 50kg",
+        "code": "MAZ-50",
+        "category": "Cereals",
+        "stock": {
+          "1": 118,
+          "2": 80,
+          "3": 200,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 18,
+        "retailPrice": 25,
+        "wholesalePrice": 22,
+        "lowStockQty": 5,
+        "unit": "Kg"
+      },
+      {
+        "id": 3,
+        "companyId": 1,
+        "name": "Mafuta ya Alizeti 20L",
+        "code": "MAF-20",
+        "category": "Oil",
+        "stock": {
+          "1": 45,
+          "2": 30,
+          "3": 60,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 24,
+        "retailPrice": 32,
+        "wholesalePrice": 29,
+        "lowStockQty": 5,
+        "unit": "Litres",
+        "expiryDate": "2026-11-30"
+      },
+      {
+        "id": 4,
+        "companyId": 1,
+        "name": "Mchele Singida 25kg",
+        "code": "MCH-25",
+        "category": "Cereals",
+        "stock": {
+          "1": 1000,
+          "2": 50,
+          "3": 110,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 22,
+        "retailPrice": 30,
+        "wholesalePrice": 26,
+        "lowStockQty": 5,
+        "unit": "Kg",
+        "expiryDate": "2026-11-25"
+      },
+      {
+        "id": 5,
+        "companyId": 1,
+        "name": "Sukari 50kg",
+        "code": "SUK-50",
+        "category": "Household",
+        "stock": {
+          "1": 3500,
+          "2": 25,
+          "3": 40,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 50,
+        "retailPrice": 65,
+        "wholesalePrice": 58,
+        "lowStockQty": 5,
+        "unit": "Kg",
+        "expiryDate": "2026-12-22"
+      },
+      {
+        "id": 6,
+        "companyId": 1,
+        "name": "Cement Twiga 50kg",
+        "code": "CEM-TW",
+        "category": "Building",
+        "stock": {
+          "1": 5200,
+          "2": 150,
+          "3": 300,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 7,
+        "retailPrice": 9.5,
+        "wholesalePrice": 8.5,
+        "lowStockQty": 5,
+        "unit": "Package"
+      },
+      {
+        "id": 7,
+        "companyId": "1",
+        "company_id": "1",
+        "storeId": 1,
+        "registeredStoreIds": [
+          1
+        ],
+        "name": "StoreA Exclusive Sugar",
+        "code": "STOREA-SUG-01",
+        "category": "Cereals",
+        "unit": "Package",
+        "stock": {
+          "1": 0,
+          "5": 0,
+          "6": 0
+        },
+        "purchasePrice": 100,
+        "retailPrice": 150,
+        "wholesalePrice": 150,
+        "partnerPrice": 150,
+        "lowStockQty": 5,
+        "imageUrl": "",
+        "useSubUnitPricing": false,
+        "subUnitName": "",
+        "subUnitConversion": 1,
+        "subUnitRetailPrice": 0,
+        "subUnitWholesalePrice": 0,
+        "subUnitPartnerPrice": 0,
+        "updated_at": 1795682485395,
+        "isDeleted": true
+      }
+    ],
     "categories": [
       "co_1:Cereals",
       "co_1:Oil",
@@ -1236,7 +1805,9 @@
         "company_id": "1",
         "companyId": "1",
         "name": "DSM HQ Main Branch",
-        "is_active": 1
+        "is_active": 1,
+        "phone": "+255 22 211 0100",
+        "updated_at": 1795639673
       },
       {
         "id": 2,
@@ -1275,6 +1846,30 @@
         "is_active": true,
         "created_at": "2026-10-05T15:54:21.643Z",
         "updated_at": "2026-10-05T15:54:21.643Z"
+      },
+      {
+        "name": "Alpha Branch 3",
+        "phone": "",
+        "companyId": "1",
+        "company_id": "1",
+        "id": 6,
+        "updated_at": 1795934612
+      },
+      {
+        "name": "Alpha Branch 4",
+        "phone": "",
+        "companyId": "1",
+        "company_id": "1",
+        "id": 7,
+        "updated_at": 1795934612
+      },
+      {
+        "name": "Alpha Branch 5",
+        "phone": "",
+        "companyId": "1",
+        "company_id": "1",
+        "id": 8,
+        "updated_at": 1795934613
       }
     ],
     "stores": [
@@ -1335,6 +1930,32 @@
         "is_active": true,
         "created_at": "2026-10-05T15:54:21.643Z",
         "updated_at": "2026-10-05T15:54:21.643Z"
+      },
+      {
+        "name": "DSM HQ Store 2",
+        "branchId": "1",
+        "companyId": "1",
+        "company_id": "1",
+        "location": "Kariakoo",
+        "phone": "",
+        "isMarketplaceVisible": true,
+        "landmark": "",
+        "addressText": "Kariakoo",
+        "id": 5,
+        "updated_at": 1795934641
+      },
+      {
+        "name": "DSM HQ Store 3",
+        "branchId": "1",
+        "companyId": "1",
+        "company_id": "1",
+        "location": "Kariakoo",
+        "phone": "",
+        "isMarketplaceVisible": true,
+        "landmark": "",
+        "addressText": "Kariakoo",
+        "id": 6,
+        "updated_at": 1795934642
       }
     ],
     "marketplaceProducts": [
@@ -1389,12 +2010,745 @@
         "createdAt": "2026-10-17T08:30:50.074Z"
       }
     ],
-    "accountingAccounts": []
+    "accountingAccounts": [],
+    "orderPayments": [
+      {
+        "id": "seed_pay_5001_cash",
+        "orderId": 1,
+        "soNumber": "SO-2024-5001",
+        "customerId": 1,
+        "companyId": 1,
+        "branchId": 1,
+        "storeId": 1,
+        "amount": 14229.5,
+        "method": "Cash",
+        "reference": "POS-SPLIT-CASH",
+        "paymentType": "split",
+        "paymentDate": "2026-11-27",
+        "receivedBy": "Alpha Manager",
+        "receivedById": 1,
+        "createdAt": "2026-11-27T09:00:00.000Z"
+      },
+      {
+        "id": "seed_pay_5001_bank",
+        "orderId": 1,
+        "soNumber": "SO-2024-5001",
+        "customerId": 1,
+        "companyId": 1,
+        "branchId": 1,
+        "storeId": 1,
+        "amount": 10000,
+        "method": "Bank",
+        "reference": "NMB-TRF-8821",
+        "paymentType": "split",
+        "paymentDate": "2026-11-27",
+        "receivedBy": "Alpha Manager",
+        "receivedById": 1,
+        "createdAt": "2026-11-27T09:00:05.000Z"
+      },
+      {
+        "id": "seed_pay_5003_bank",
+        "orderId": 3,
+        "soNumber": "SO-2024-5003",
+        "customerId": 3,
+        "companyId": 1,
+        "branchId": 1,
+        "storeId": 1,
+        "amount": 11990,
+        "method": "Bank",
+        "reference": "CRDB-5003",
+        "paymentType": "initial",
+        "paymentDate": "2026-11-26",
+        "receivedBy": "Alpha Manager",
+        "receivedById": 1,
+        "createdAt": "2026-11-26T14:20:00.000Z"
+      }
+    ],
+    "customerReceivables": [
+      {
+        "id": "recv_1_1",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "totalDebt": 1091,
+        "paidAmount": 0,
+        "remainingBalance": 1091,
+        "dueDate": "2026-12-11",
+        "earliestDueDate": "2026-12-11",
+        "overdue": false,
+        "isOverdue": false,
+        "orderCount": 5,
+        "status": "Pending",
+        "updatedAt": "2026-11-27T09:16:17.931Z"
+      }
+    ],
+    "quotations": [
+      {
+        "id": "qt_1795770976544_1n3b",
+        "quoteNumber": "QT-20261127-256",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "date": "2026-11-27",
+        "validUntil": "2026-12-11",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "productName": "Sony WH-1000XM5",
+            "qty": 1,
+            "price": 349,
+            "total": 349
+          }
+        ],
+        "subtotal": 349,
+        "discount": 0,
+        "tax": 0,
+        "total": 349,
+        "status": "Converted",
+        "notes": "",
+        "createdBy": "Root Mandate",
+        "createdAt": "2026-11-27T09:16:16.544Z",
+        "updatedAt": "2026-11-27T09:16:17.931Z",
+        "convertedSoNumber": "SO-2026-1009"
+      },
+      {
+        "id": "qt_1795770895199_sdut",
+        "quoteNumber": "QT-20261127-581",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "date": "2026-11-27",
+        "validUntil": "2026-12-11",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "productName": "Sony WH-1000XM5",
+            "qty": 1,
+            "price": 349,
+            "total": 349
+          }
+        ],
+        "subtotal": 349,
+        "discount": 0,
+        "tax": 0,
+        "total": 349,
+        "status": "Converted",
+        "notes": "",
+        "createdBy": "Root Mandate",
+        "createdAt": "2026-11-27T09:14:55.199Z",
+        "updatedAt": "2026-11-27T09:14:56.546Z",
+        "convertedSoNumber": "SO-2026-1008"
+      },
+      {
+        "id": "qt_1795770844288_9igo",
+        "quoteNumber": "QT-20261127-271",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "date": "2026-11-27",
+        "validUntil": "2026-12-11",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "productName": "Sony WH-1000XM5",
+            "qty": 1,
+            "price": 349,
+            "total": 349
+          }
+        ],
+        "subtotal": 349,
+        "discount": 0,
+        "tax": 0,
+        "total": 349,
+        "status": "Converted",
+        "notes": "",
+        "createdBy": "Root Mandate",
+        "createdAt": "2026-11-27T09:14:04.288Z",
+        "updatedAt": "2026-11-27T09:14:05.699Z",
+        "convertedSoNumber": "SO-2026-1007"
+      },
+      {
+        "id": "qt_1795770772139_hy53",
+        "quoteNumber": "QT-20261127-634",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "date": "2026-11-27",
+        "validUntil": "2026-12-11",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 2,
+            "productName": "Mahindi (Maize) 50kg",
+            "qty": 1,
+            "price": 22,
+            "total": 22
+          }
+        ],
+        "subtotal": 22,
+        "discount": 0,
+        "tax": 0,
+        "total": 22,
+        "status": "Converted",
+        "notes": "",
+        "createdBy": "Root Mandate",
+        "createdAt": "2026-11-27T09:12:52.139Z",
+        "updatedAt": "2026-11-27T09:13:14.289Z",
+        "convertedSoNumber": "SO-2026-1006"
+      },
+      {
+        "id": "qt_1795769806573_4as6",
+        "quoteNumber": "QT-20261127-443",
+        "companyId": "1",
+        "branchId": "1",
+        "storeId": 1,
+        "customerId": 1,
+        "customerName": "BestBuy Wholesale Ltd",
+        "date": "2026-11-27",
+        "validUntil": "2026-12-11",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 2,
+            "productName": "Mahindi (Maize) 50kg",
+            "qty": 1,
+            "price": 22,
+            "total": 22
+          }
+        ],
+        "subtotal": 22,
+        "discount": 0,
+        "tax": 0,
+        "total": 22,
+        "status": "Converted",
+        "notes": "",
+        "createdBy": "Root Mandate",
+        "createdAt": "2026-11-27T08:56:46.572Z",
+        "convertedSoNumber": "SO-2026-1005"
+      }
+    ],
+    "salesReturns": [],
+    "stocktakes": [],
+    "supplierPayments": [],
+    "customers": [
+      {
+        "id": 1,
+        "companyId": 1,
+        "branchId": 1,
+        "storeId": 1,
+        "name": "BestBuy Wholesale Ltd",
+        "type": "Wholesale",
+        "phone": "+255 711 000 111",
+        "email": "info@bestbuy.co.tz",
+        "creditLimit": 200000,
+        "balance": 5791.5,
+        "created_at": 1795770277,
+        "updated_at": 1795770978
+      }
+    ],
+    "salesOrders": [
+      {
+        "id": 9,
+        "soNumber": "SO-2026-1009",
+        "customerId": 1,
+        "storeId": 1,
+        "companyId": 1,
+        "branchId": "1",
+        "date": "2026-11-27",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 1,
+            "price": 349,
+            "cost": 280
+          }
+        ],
+        "total": 349,
+        "profit": 69,
+        "status": "Completed",
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "amountPaid": 0,
+        "balanceDue": 349,
+        "paymentReference": "",
+        "dueDate": "2026-12-11",
+        "cashierName": "Root Mandate"
+      },
+      {
+        "id": 1,
+        "soNumber": "SO-2024-5001",
+        "customerId": 1,
+        "storeId": 1,
+        "branchId": 1,
+        "companyId": 1,
+        "date": "2026-11-27",
+        "dueDate": "2026-12-09",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 70,
+            "price": 349,
+            "cost": 280
+          },
+          {
+            "productId": 4,
+            "qty": 173,
+            "price": 26,
+            "cost": 22
+          }
+        ],
+        "total": 28930,
+        "profit": 3500,
+        "amountPaid": 24229.5,
+        "balanceDue": 4700.5,
+        "paymentMethod": "Split",
+        "paymentStatus": "Partially Paid",
+        "paymentSplit": {
+          "cash": 14229.5,
+          "bank": 10000,
+          "mobile": 0
+        },
+        "status": "Completed"
+      },
+      {
+        "id": 4,
+        "soNumber": "SO-2024-5000",
+        "customerId": 2,
+        "storeId": 1,
+        "branchId": 1,
+        "companyId": 1,
+        "date": "2026-11-26",
+        "dueDate": "2026-12-09",
+        "priceType": "Retail",
+        "items": [
+          {
+            "productId": 2,
+            "qty": 147,
+            "price": 25,
+            "cost": 18
+          },
+          {
+            "productId": 3,
+            "qty": 1,
+            "price": 32,
+            "cost": 24
+          }
+        ],
+        "total": 3707,
+        "profit": 1037,
+        "amountPaid": 0,
+        "balanceDue": 3707,
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "status": "Completed"
+      },
+      {
+        "id": 2,
+        "soNumber": "SO-2024-5002",
+        "customerId": 2,
+        "storeId": 1,
+        "branchId": 1,
+        "companyId": 1,
+        "date": "2026-11-26",
+        "dueDate": "2026-11-26",
+        "priceType": "Retail",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 3,
+            "price": 399,
+            "cost": 280
+          },
+          {
+            "productId": 3,
+            "qty": 3,
+            "price": 32,
+            "cost": 24
+          }
+        ],
+        "total": 1293,
+        "profit": 340,
+        "amountPaid": 0,
+        "balanceDue": 1293,
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "status": "Completed"
+      },
+      {
+        "id": 3,
+        "soNumber": "SO-2024-5003",
+        "customerId": 3,
+        "storeId": 1,
+        "branchId": 1,
+        "companyId": 1,
+        "date": "2026-11-26",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 30,
+            "price": 349,
+            "cost": 280
+          },
+          {
+            "productId": 3,
+            "qty": 52,
+            "price": 29,
+            "cost": 24
+          }
+        ],
+        "total": 11990,
+        "profit": 1000,
+        "amountPaid": 11990,
+        "balanceDue": 0,
+        "paymentMethod": "Bank",
+        "paymentStatus": "Paid",
+        "status": "Completed"
+      },
+      {
+        "id": 8,
+        "soNumber": "SO-2026-1008",
+        "customerId": 1,
+        "storeId": 1,
+        "companyId": 1,
+        "branchId": "1",
+        "date": "2026-11-27",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 1,
+            "price": 349,
+            "cost": 280
+          }
+        ],
+        "total": 349,
+        "profit": 69,
+        "status": "Completed",
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "amountPaid": 0,
+        "balanceDue": 349,
+        "paymentReference": "",
+        "dueDate": "2026-12-11",
+        "cashierName": "Root Mandate"
+      },
+      {
+        "id": 7,
+        "soNumber": "SO-2026-1007",
+        "customerId": 1,
+        "storeId": 1,
+        "companyId": 1,
+        "branchId": "1",
+        "date": "2026-11-27",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 1,
+            "qty": 1,
+            "price": 349,
+            "cost": 280
+          }
+        ],
+        "total": 349,
+        "profit": 69,
+        "status": "Completed",
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "amountPaid": 0,
+        "balanceDue": 349,
+        "paymentReference": "",
+        "dueDate": "2026-12-11",
+        "cashierName": "Root Mandate"
+      },
+      {
+        "id": 6,
+        "soNumber": "SO-2026-1006",
+        "customerId": 1,
+        "storeId": 1,
+        "companyId": 1,
+        "branchId": "1",
+        "date": "2026-11-27",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 2,
+            "qty": 1,
+            "price": 22,
+            "cost": 18
+          }
+        ],
+        "total": 22,
+        "profit": 4,
+        "status": "Completed",
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "amountPaid": 0,
+        "balanceDue": 22,
+        "paymentReference": "",
+        "dueDate": "2026-12-11",
+        "cashierName": "Root Mandate"
+      },
+      {
+        "id": 5,
+        "soNumber": "SO-2026-1005",
+        "customerId": 1,
+        "storeId": 1,
+        "companyId": 1,
+        "branchId": "1",
+        "date": "2026-11-27",
+        "priceType": "Wholesale",
+        "items": [
+          {
+            "productId": 2,
+            "qty": 1,
+            "price": 22,
+            "cost": 18
+          }
+        ],
+        "total": 22,
+        "profit": 4,
+        "status": "Completed",
+        "paymentMethod": "Cash",
+        "paymentStatus": "Credit",
+        "amountPaid": 0,
+        "balanceDue": 22,
+        "paymentReference": "",
+        "dueDate": "2026-12-11",
+        "cashierName": "Root Mandate"
+      }
+    ],
+    "wallets": [],
+    "walletTransactions": [],
+    "posShifts": [],
+    "appNotifications": [
+      {
+        "id": 1795934676317,
+        "toUserId": 9901,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Company Admin of Alpha Global Retail Corp",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934676317_vwpe",
+          "toUserId": 9901
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934676859,
+        "toUserId": 6,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934676859_iacy",
+          "toUserId": 6
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934673520,
+        "toUserId": 5,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934673520_j8lq",
+          "toUserId": 5
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934671846,
+        "toUserId": 4,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934671846_hht9",
+          "toUserId": 4
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934640274,
+        "toUserId": 9902,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934640274_miw2",
+          "toUserId": 9902
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      },
+      {
+        "id": 1795934644229,
+        "toUserId": 6,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934644229_od4z",
+          "toUserId": 6
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      },
+      {
+        "id": 1795934639494,
+        "toUserId": 5,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934639494_rule",
+          "toUserId": 5
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      },
+      {
+        "id": 1795934641364,
+        "toUserId": 4,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934641364_8a56",
+          "toUserId": 4
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      }
+    ],
+    "auditTrails": [
+      {
+        "id": "aud_1795934667983_dkm0",
+        "timestamp": "2026-11-29T06:44:27.983Z",
+        "companyId": 1,
+        "userId": 9902,
+        "userName": "Test Root Mandate",
+        "userRole": "Super Admin",
+        "action": "EXPANSION_PAYMENT_APPROVED",
+        "details": "Approved EXP-1795934639424-FX0P (extra_branch) for Alpha Global Retail Corp. Limit unlocked: 5 -> 6. Receipt: EXP-RCP-20261129-TRUO"
+      },
+      {
+        "id": "aud_1795934639424_jqy8",
+        "timestamp": "2026-11-29T06:43:59.424Z",
+        "companyId": 1,
+        "userId": 9901,
+        "userName": "Test Company Admin",
+        "userRole": "Admin",
+        "action": "EXPANSION_PAYMENT_SUBMITTED",
+        "details": "Alpha Global Retail Corp submitted Extra Branch expansion payment $ 7.69 via M-Pesa (Ref: MPESA-UI-777)."
+      }
+    ]
   },
   "inMemoryCompanies": [
     {
       "id": 1,
-      "company_id": 1,
+      "company_id": "1",
       "name": "Alpha Global Retail Corp",
       "logo_url": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
       "logoUrl": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
@@ -1413,11 +2767,12 @@
       "exchangeRate": 1,
       "theme_color": "#c41e3a",
       "themeColor": "#c41e3a",
-      "updated_at": 1791215604
+      "updated_at": 1795934668,
+      "extraBranchSlots": 1
     },
     {
       "id": 2,
-      "company_id": 2,
+      "company_id": "2",
       "name": "Beta Distributors Ltd",
       "logo_url": "https://images.unsplash.com/photo-1542744094-3a31f103e35f?w=120&auto=format&fit=crop&q=60",
       "logoUrl": "https://images.unsplash.com/photo-1542744094-3a31f103e35f?w=120&auto=format&fit=crop&q=60",
@@ -1430,11 +2785,17 @@
       "tinNumber": "200-300-400",
       "subscriptionApproved": true,
       "isVerified": true,
-      "isMarketplaceActive": true
+      "isMarketplaceActive": true,
+      "theme_color": "#c41e3a",
+      "themeColor": "#c41e3a",
+      "language": "en",
+      "currency": "USD",
+      "exchangeRate": 1,
+      "updated_at": 1795934668
     },
     {
       "id": 3,
-      "company_id": 3,
+      "company_id": "3",
       "name": "Apex Commercial Holdings",
       "logo_url": "https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=120&auto=format&fit=crop&q=60",
       "logoUrl": "https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=120&auto=format&fit=crop&q=60",
@@ -1453,7 +2814,7 @@
       "exchangeRate": 1,
       "theme_color": "#c41e3a",
       "themeColor": "#c41e3a",
-      "updated_at": 1791215568
+      "updated_at": 1795934668
     },
     {
       "id": "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
@@ -1592,7 +2953,9 @@
       "company_id": "1",
       "companyId": "1",
       "name": "DSM HQ Main Branch",
-      "is_active": 1
+      "is_active": 1,
+      "phone": "+255 22 211 0100",
+      "updated_at": 1795639673
     },
     {
       "id": 2,
@@ -1631,6 +2994,30 @@
       "is_active": true,
       "created_at": "2026-10-05T15:54:21.643Z",
       "updated_at": "2026-10-05T15:54:21.643Z"
+    },
+    {
+      "name": "Alpha Branch 3",
+      "phone": "",
+      "companyId": "1",
+      "company_id": "1",
+      "id": 6,
+      "updated_at": 1795934612
+    },
+    {
+      "name": "Alpha Branch 4",
+      "phone": "",
+      "companyId": "1",
+      "company_id": "1",
+      "id": 7,
+      "updated_at": 1795934612
+    },
+    {
+      "name": "Alpha Branch 5",
+      "phone": "",
+      "companyId": "1",
+      "company_id": "1",
+      "id": 8,
+      "updated_at": 1795934613
     }
   ],
   "inMemoryStores": [
@@ -1691,6 +3078,32 @@
       "is_active": true,
       "created_at": "2026-10-05T15:54:21.643Z",
       "updated_at": "2026-10-05T15:54:21.643Z"
+    },
+    {
+      "name": "DSM HQ Store 2",
+      "branchId": "1",
+      "companyId": "1",
+      "company_id": "1",
+      "location": "Kariakoo",
+      "phone": "",
+      "isMarketplaceVisible": true,
+      "landmark": "",
+      "addressText": "Kariakoo",
+      "id": 5,
+      "updated_at": 1795934641
+    },
+    {
+      "name": "DSM HQ Store 3",
+      "branchId": "1",
+      "companyId": "1",
+      "company_id": "1",
+      "location": "Kariakoo",
+      "phone": "",
+      "isMarketplaceVisible": true,
+      "landmark": "",
+      "addressText": "Kariakoo",
+      "id": 6,
+      "updated_at": 1795934642
     }
   ],
   "inMemoryCategories": [
@@ -1871,6 +3284,52 @@
       "mustChangePassword": false,
       "reset_password": false,
       "updated_at": 1791216136282
+    },
+    {
+      "id": 9901,
+      "username": "test_coadmin",
+      "password": "sha256$cccfb093b640cda988fda8198203f8132ea617e81f76af5f27305a32eedfd5f7",
+      "role": "Admin",
+      "name": "Test Company Admin",
+      "email": "testadmin@alpha.local",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "status": "Active",
+      "firstLogin": false,
+      "createdAt": "2026-11-29T06:43:09.181Z",
+      "allowedPages": [
+        "dashboard",
+        "branches",
+        "stores",
+        "companies",
+        "sales-order",
+        "purchase-order",
+        "stock-items",
+        "expenses",
+        "quotations",
+        "sales-returns",
+        "profile",
+        "customers",
+        "suppliers",
+        "categories",
+        "taxes"
+      ]
+    },
+    {
+      "id": 9902,
+      "username": "test_superadmin",
+      "password": "sha256$cccfb093b640cda988fda8198203f8132ea617e81f76af5f27305a32eedfd5f7",
+      "role": "Super Admin",
+      "isRoot": true,
+      "name": "Test Root Mandate",
+      "email": "root@tradecore.local",
+      "companyId": null,
+      "branchId": null,
+      "storeId": null,
+      "status": "Active",
+      "firstLogin": false,
+      "createdAt": "2026-11-29T06:43:09.181Z"
     }
   ],
   "inMemorySponsors": [
@@ -1959,6 +3418,1113 @@
       "cancelledAt": 1791216473386
     }
   ],
-  "inMemoryStateVersion": 1793623127289,
-  "savedAt": "2026-11-02T12:38:47.289Z"
+  "inMemoryCompanySettings": {
+    "1": {
+      "id": "cs_1",
+      "company_id": "1",
+      "created_at": 1795639703,
+      "receipt_header": "Alpha Global Retail Corp",
+      "extra_json": {
+        "receiptConfig": {
+          "companyId": "1",
+          "companyName": "Alpha Global Retail Corp",
+          "address": "Kariakoo, Ilala, Dar es Salaam",
+          "phone": "+255747876653",
+          "email": "",
+          "tinNumber": "100-200-300",
+          "logo": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
+          "isConfigured": true,
+          "configuredBy": "Root Mandate",
+          "configuredAt": "2026-11-25T20:48:23.574Z",
+          "updatedAt": "2026-11-25T20:48:23.574Z"
+        }
+      },
+      "updated_at": 1795934671,
+      "language": "en",
+      "currency": "USD",
+      "exchangeRate": 1,
+      "subscriptionMeta": {
+        "plans": [
+          {
+            "id": 1,
+            "name": "1 Month Plan",
+            "priceTZS": 30000,
+            "priceUSD": 12,
+            "months": 1,
+            "features": [
+              "1 Branch Administrator",
+              "POS & Stock Control",
+              "Reports & Receipts"
+            ],
+            "isActive": true,
+            "isMostPopular": false
+          },
+          {
+            "id": 2,
+            "name": "2 Months Plan",
+            "priceTZS": 50000,
+            "priceUSD": 20,
+            "months": 2,
+            "features": [
+              "1 Branch Administrator",
+              "POS & Stock Control",
+              "Reports & Receipts",
+              "Email Support"
+            ],
+            "isActive": true,
+            "isMostPopular": true
+          },
+          {
+            "id": 3,
+            "name": "6 Months Plan",
+            "priceTZS": 140000,
+            "priceUSD": 55,
+            "months": 6,
+            "features": [
+              "1 Branch Administrator",
+              "POS & Stock Control",
+              "Reports & Receipts",
+              "Priority Support"
+            ],
+            "isActive": true,
+            "isMostPopular": false
+          },
+          {
+            "id": 4,
+            "name": "1 Year Enterprise",
+            "priceTZS": 250000,
+            "priceUSD": 100,
+            "months": 12,
+            "features": [
+              "1 Branch Administrator",
+              "POS & Stock Control",
+              "Reports & Receipts",
+              "AI Copilot",
+              "Priority Support"
+            ],
+            "isActive": true,
+            "isMostPopular": false
+          }
+        ],
+        "payNumbers": {
+          "mpesa": "*150*00#",
+          "tigopesa": "*150*01#",
+          "airtel": "*150*60#",
+          "bankName": "NMB Bank",
+          "bankAccount": "1234567890",
+          "bankHolder": "Global TradeCore & Enterprise Solutions",
+          "instructions": "Pay via USSD to the numbers below, then enter your transaction reference (receipt ID) and upload a photo of the receipt for verification."
+        },
+        "paymentRequests": [
+          {
+            "id": "REQ-CO-co_1791216966998_dzfbq0",
+            "companyId": "co_1791216966998_dzfbq0",
+            "companyName": "ELECTRONIC COMPANY",
+            "userName": "Admin",
+            "userEmail": "",
+            "userPhone": "",
+            "planId": 1,
+            "planName": "Biashara Direct",
+            "amount": 0,
+            "paymentMethod": "M-Pesa",
+            "paymentReference": "REG45376",
+            "receiptImageUrl": "",
+            "status": "Approved",
+            "requestedAt": "2026-10-05T15:54:21.643Z",
+            "decidedAt": "2026-10-05T15:57:18.833Z",
+            "decidedBy": "WILLIAM"
+          },
+          {
+            "id": "REQ-1791215661644",
+            "companyId": null,
+            "companyName": "ELECTRONIC COMPANY",
+            "userName": "WILLIAM PETER",
+            "userEmail": "Nyangapeter74@gmail.com",
+            "userPhone": "+255747876653",
+            "planId": 1,
+            "planName": "Biashara Direct",
+            "amount": 50000,
+            "paymentMethod": "M-Pesa",
+            "paymentReference": "REG45376",
+            "receiptImageUrl": "",
+            "status": "Approved",
+            "requestedAt": "2026-10-05T15:54:21.643Z",
+            "decidedAt": "2026-10-05T15:56:02.744Z",
+            "decidedBy": "WILLIAM"
+          },
+          {
+            "id": "REQ-CO-c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
+            "companyId": "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
+            "companyName": "WILLIAM COMPANY L.M.T",
+            "userName": "Admin",
+            "userEmail": "",
+            "userPhone": "",
+            "planId": 1,
+            "planName": "Standard Plan",
+            "amount": 0,
+            "paymentMethod": "Manual Payment",
+            "paymentReference": "REG-c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
+            "status": "Approved",
+            "requestedAt": "2026-10-05T15:35:58.218Z",
+            "decidedAt": "2026-10-05T15:35:58.218Z",
+            "decidedBy": "WILLIAM"
+          }
+        ]
+      },
+      "currencies": [
+        {
+          "id": 1,
+          "code": "TZS",
+          "symbol": "TZS",
+          "name": "Tanzanian Shilling",
+          "exchangeRate": 1,
+          "isActive": true
+        },
+        {
+          "id": 2,
+          "code": "USD",
+          "symbol": "$",
+          "name": "US Dollar",
+          "exchangeRate": 2600,
+          "isActive": true
+        },
+        {
+          "id": 3,
+          "code": "KES",
+          "symbol": "KSh",
+          "name": "Kenyan Shilling",
+          "exchangeRate": 20,
+          "isActive": false
+        },
+        {
+          "id": 4,
+          "code": "UGX",
+          "symbol": "USh",
+          "name": "Ugandan Shilling",
+          "exchangeRate": 0.7,
+          "isActive": false
+        }
+      ],
+      "subscriptionPlans": [
+        {
+          "id": 1,
+          "name": "Biashara Direct",
+          "slug": "direct_premium",
+          "type": "direct",
+          "basePriceTZS": 50000,
+          "commissionPercent": 0,
+          "maxProducts": 100,
+          "durationDays": 30,
+          "isActive": true,
+          "features": [
+            "Full POS system with product management",
+            "Customers pay you directly (WhatsApp)",
+            "No platform commission",
+            "Email support"
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Biashara Commission",
+          "slug": "commission_standard",
+          "type": "commission",
+          "basePriceTZS": 30000,
+          "commissionPercent": 10,
+          "maxProducts": 50,
+          "durationDays": 30,
+          "isActive": true,
+          "features": [
+            "Full POS system with product management",
+            "Customers pay through the platform",
+            "Adjustable platform commission",
+            "Trusted customer payments"
+          ]
+        }
+      ],
+      "companySubscriptions": [
+        {
+          "id": 1003,
+          "companyId": 1,
+          "planId": 1,
+          "planName": "Standard Plan",
+          "planSlug": "standard",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 0,
+          "currencyCode": "TZS",
+          "amountTzs": 0,
+          "status": "active",
+          "startsAt": "2026-10-05T15:34:28.195Z",
+          "endsAt": "2027-01-31",
+          "createdAt": "2026-10-05T15:34:28.195Z",
+          "paymentReference": "REG-c46e38c5-4c5c-44a1-923f-a3fd483ba2d5"
+        },
+        {
+          "id": 2,
+          "companyId": 2,
+          "planId": 1,
+          "planName": "Standard Plan",
+          "planSlug": "standard",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 0,
+          "currencyCode": "TZS",
+          "amountTzs": 0,
+          "status": "active",
+          "startsAt": "2026-10-05T15:34:28.195Z",
+          "endsAt": "2026-11-30",
+          "createdAt": "2026-10-05T15:34:28.195Z",
+          "paymentReference": "REG-2"
+        },
+        {
+          "id": 3,
+          "companyId": 3,
+          "planId": 1,
+          "planName": "Standard Plan",
+          "planSlug": "standard",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 0,
+          "currencyCode": "TZS",
+          "amountTzs": 0,
+          "status": "active",
+          "startsAt": "2026-10-05T15:34:28.195Z",
+          "endsAt": "2027-01-31",
+          "createdAt": "2026-10-05T15:34:28.195Z",
+          "paymentReference": "REG-3"
+        },
+        {
+          "id": 1004,
+          "companyId": "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5",
+          "planId": 1,
+          "planName": "Standard Plan",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 0,
+          "amountTzs": 0,
+          "currencyCode": "TZS",
+          "status": "active",
+          "startsAt": "2026-10-05T15:35:58.218Z",
+          "endsAt": "2026-11-05",
+          "createdAt": "2026-10-05T15:35:58.218Z",
+          "paymentReference": "REG-c46e38c5-4c5c-44a1-923f-a3fd483ba2d5"
+        },
+        {
+          "id": 1005,
+          "companyId": null,
+          "planId": 1,
+          "planName": "Biashara Direct",
+          "planSlug": "direct_premium",
+          "planType": "direct",
+          "currencyCode": "TZS",
+          "amountPaid": 50000,
+          "amountTzs": 50000,
+          "commissionPercentSnapshot": 0,
+          "status": "pending",
+          "paymentReference": "REG45376",
+          "paymentMethod": "M-Pesa",
+          "createdAt": "2026-10-05T15:54:21.643Z"
+        },
+        {
+          "id": 1006,
+          "companyId": null,
+          "planId": 1,
+          "planName": "Biashara Direct",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 50000,
+          "amountTzs": 50000,
+          "currencyCode": "TZS",
+          "status": "active",
+          "startsAt": "2026-10-05T15:56:02.744Z",
+          "endsAt": "2026-11-05",
+          "createdAt": "2026-10-05T15:56:02.744Z",
+          "paymentReference": "REG45376"
+        },
+        {
+          "id": 1007,
+          "companyId": "co_1791216966998_dzfbq0",
+          "planId": 1,
+          "planName": "Biashara Direct",
+          "planType": "direct",
+          "commissionPercentSnapshot": 0,
+          "amountPaid": 0,
+          "amountTzs": 0,
+          "currencyCode": "TZS",
+          "status": "active",
+          "startsAt": "2026-10-05T15:57:18.833Z",
+          "endsAt": "2026-11-05",
+          "createdAt": "2026-10-05T15:57:18.833Z",
+          "paymentReference": "REG45376"
+        }
+      ],
+      "homepageContent": {
+        "heroTitle": "Tanzania's All-in-One Business & Wholesale Trading Platform",
+        "heroSubtitle": "POS, FIFO stock control, financial reports and a public storefront marketplace for every Tanzanian business — register your company and start selling today.",
+        "heroStats": [
+          {
+            "value": "4+",
+            "label": "Subscription Plans"
+          },
+          {
+            "value": "24/7",
+            "label": "Enterprise Availability"
+          },
+          {
+            "value": "256-bit",
+            "label": "Transaction Security"
+          },
+          {
+            "value": "50k+",
+            "label": "Records Managed"
+          }
+        ],
+        "overviewTitle": "Everything your business needs to run smoothly",
+        "overviewText": "From the counter to the boardroom, TradeCore gives you one connected command centre.",
+        "overviewFeatures": [
+          {
+            "icon": "shopping-cart",
+            "title": "POS Sales",
+            "desc": "Fast, offline-capable point-of-sale with multi-store support."
+          },
+          {
+            "icon": "package",
+            "title": "Stock Control",
+            "desc": "FIFO batch tracking, low-stock alerts and store-wise inventory."
+          },
+          {
+            "icon": "file-text",
+            "title": "Financial Reports",
+            "desc": "Real-time revenue, margin, expense and VAT/Tax reporting."
+          },
+          {
+            "icon": "bar-chart-3",
+            "title": "Executive Copilot",
+            "desc": "AI-driven insights, forecasting and fraud detection."
+          }
+        ],
+        "featureCarousel": [
+          {
+            "icon": "boxes",
+            "title": "FIFO Inventory Valuation",
+            "tag": "Stock Control",
+            "desc": "Batch-level first-in, first-out cost tracking so stock valuation and margin stay precise across every store."
+          },
+          {
+            "icon": "clipboard-check",
+            "title": "POS Shift Reconciliation",
+            "tag": "Point of Sale",
+            "desc": "Open/close cashier shifts, match expected vs actual cash and close the day with a full variance audit."
+          },
+          {
+            "icon": "lock",
+            "title": "Secure Audit Trails",
+            "tag": "Security",
+            "desc": "Tamper-proof, timestamped logs of every login, sale, transfer and configuration change in the business."
+          },
+          {
+            "icon": "cpu",
+            "title": "Automated Workflows",
+            "tag": "Automation",
+            "desc": "Approvals, reorders, alerts and stock transfers that trigger automatically the moment rules are met."
+          },
+          {
+            "icon": "users",
+            "title": "Team Management",
+            "tag": "Organisation",
+            "desc": "Roles, permissions and branch/store assignments that keep every user accountable and access tight."
+          },
+          {
+            "icon": "trending-up",
+            "title": "Advanced Analytics",
+            "tag": "Reporting",
+            "desc": "Revenue, margin, expense and VAT dashboards with drill-downs for executives and branch admins."
+          },
+          {
+            "icon": "shield-check",
+            "title": "Enterprise Security",
+            "tag": "Security",
+            "desc": "Bcrypt password hashing, 256-bit transport encryption and prepared statements on every query."
+          },
+          {
+            "icon": "layers",
+            "title": "Multi-Branch Control",
+            "tag": "Organisation",
+            "desc": "One platform for head office, branches and stores — with per-store stock, prices and reporting."
+          }
+        ],
+        "pricingTiers": [
+          {
+            "name": "Starter",
+            "price": "TZS 50,000",
+            "period": "/month",
+            "popular": false,
+            "tagline": "For single-store retail startups",
+            "features": [
+              "1 Store",
+              "POS Sales & Receipts",
+              "Basic Stock Control",
+              "Expense Tracking",
+              "Standard Reports",
+              "Email Support"
+            ]
+          },
+          {
+            "name": "Professional",
+            "price": "TZS 150,000",
+            "period": "/month",
+            "popular": true,
+            "tagline": "For growing multi-store businesses",
+            "features": [
+              "Up to 5 Stores",
+              "FIFO Inventory Valuation",
+              "POS Shift Reconciliation",
+              "Purchase Orders & Transfers",
+              "Advanced Financial Reports",
+              "Priority Support"
+            ]
+          },
+          {
+            "name": "Enterprise",
+            "price": "TZS 400,000",
+            "period": "/month",
+            "popular": false,
+            "tagline": "For branch networks & distributors",
+            "features": [
+              "Unlimited Stores",
+              "Secure Audit Trails",
+              "Executive Copilot & Analytics",
+              "Custom Integrations",
+              "Dedicated Account Manager",
+              "24/7 Priority Support"
+            ]
+          }
+        ],
+        "aboutTitle": "Built for Tanzanian trade, trusted across East Africa",
+        "aboutText": "TradeCore is the operating system for Tanzanian retail, wholesale and distribution businesses — connecting every shop, branch and store on one secure platform.",
+        "aboutStats": [
+          {
+            "value": "50+",
+            "label": "Businesses Empowered"
+          },
+          {
+            "value": "120+",
+            "label": "Stores Under Management"
+          },
+          {
+            "value": "24/7",
+            "label": "Enterprise Support"
+          },
+          {
+            "value": "99.9%",
+            "label": "Platform Uptime"
+          }
+        ],
+        "coreValues": [
+          {
+            "icon": "shield-check",
+            "title": "Security First",
+            "desc": "We protect every transaction and record with the same discipline used by banks."
+          },
+          {
+            "icon": "heart",
+            "title": "Customer Success",
+            "desc": "Your growth is our growth — we stay with you from onboarding to expansion."
+          },
+          {
+            "icon": "lightbulb",
+            "title": "Innovation",
+            "desc": "We continuously sharpen our platform so businesses keep moving forward."
+          },
+          {
+            "icon": "scale",
+            "title": "Integrity",
+            "desc": "Honest pricing, transparent reporting and accountable operations — always."
+          }
+        ],
+        "testimonials": [
+          {
+            "name": "Asha M.",
+            "role": "Retail Owner — Dar es Salaam",
+            "quote": "TradeCore replaced our paper registers overnight. FIFO valuation finally tells me exactly what my shop is worth.",
+            "stars": 5
+          },
+          {
+            "name": "Daniel K.",
+            "role": "Branch Administrator — Arusha",
+            "quote": "The shift reconciliation at POS saves us hours every week. Cash and sales now balance without arguments.",
+            "stars": 5
+          },
+          {
+            "name": "Grace P.",
+            "role": "Wholesale Distributor — Mwanza",
+            "quote": "Audit trails give me total trust. I can see every transfer, every approval and every change across all my stores.",
+            "stars": 5
+          }
+        ],
+        "faqItems": [
+          {
+            "q": "How do I register my business?",
+            "a": "Click \"Register\" at the top of the page, complete the form, choose a plan and submit your payment details. A Super Admin verifies your payment and activates your subscription — you will be notified when you can sign in."
+          },
+          {
+            "q": "What payment methods do you accept?",
+            "a": "We accept mobile money (Tigo Pesa, M-Pesa, Airtel Money), international bank wire and PayPal. The active pay numbers and account details are shown on the registration page."
+          },
+          {
+            "q": "How long does payment verification take?",
+            "a": "Verification is usually completed within a few hours of your submission. Until then your account sits safely in the Pending Verification queue."
+          },
+          {
+            "q": "Is my business data secure?",
+            "a": "Yes. All passwords are hashed with Bcrypt, every database call uses prepared statements, connections are encrypted, and every action is written to a tamper-proof audit trail."
+          },
+          {
+            "q": "Can I try TradeCore before paying?",
+            "a": "Absolutely. Use the \"Start 1-Day Free Demo\" button to explore the full platform with a demo company, store and sample data — no payment required."
+          },
+          {
+            "q": "Do you provide training and support?",
+            "a": "Yes. We provide onboarding guidance and responsive support by phone or email. Enterprise customers also get a dedicated account manager."
+          }
+        ],
+        "sponsors": []
+      },
+      "siteConfig": {
+        "siteName": "GlobalTradeCore",
+        "tagline": "POS, Stock & Wholesale Marketplace for Tanzanian Business",
+        "supportPhone": "+255 700 000 000",
+        "supportEmail": "globaltradecore@gmail.com",
+        "commissionPct": "5"
+      },
+      "marketplaceRegions": [
+        "Arusha",
+        "Dar es Salaam",
+        "Dodoma",
+        "Geita",
+        "Iringa",
+        "Kagera",
+        "Katavi",
+        "Kigoma",
+        "Kilimanjaro",
+        "Lindi",
+        "Manyara",
+        "Mara",
+        "Mbeya",
+        "Morogoro",
+        "Mtwara",
+        "Mwanza",
+        "Njombe",
+        "Pemba North",
+        "Pemba South",
+        "Pwani",
+        "Rukwa",
+        "Ruvuma",
+        "Shinyanga",
+        "Simiyu",
+        "Singida",
+        "Songwe",
+        "Tabora",
+        "Tanga",
+        "Unguja North",
+        "Unguja South",
+        "Unguja Urban West"
+      ],
+      "homepageMeta": {
+        "title": "GlobalTradeCore — POS, Stock & Wholesale Marketplace for Tanzanian Business",
+        "description": "All-in-one POS, FIFO stock control, financial reports and public storefront marketplace for Tanzanian retail, wholesale and distribution businesses."
+      },
+      "collectionMode": "manual",
+      "collectionSettings": [
+        {
+          "id": 1,
+          "network": "mpesa",
+          "displayName": "M-Pesa",
+          "isActive": true,
+          "payNumber": "2557XXXXXX",
+          "accountName": "Tanzania Trade Core",
+          "logo": "/images/mpesa.png",
+          "instructions": "Send to M-Pesa number {payNumber} then enter the Transaction ID below."
+        },
+        {
+          "id": 2,
+          "network": "tigopesa",
+          "displayName": "Tigo Pesa",
+          "isActive": true,
+          "payNumber": "25571XXXXX",
+          "accountName": "Tanzania Trade Core",
+          "logo": "/images/tigopesa.png",
+          "instructions": "Send to Tigo Pesa number {payNumber} then enter the Transaction ID below."
+        },
+        {
+          "id": 3,
+          "network": "airtelmoney",
+          "displayName": "Airtel Money",
+          "isActive": true,
+          "payNumber": "2557XXXXXX",
+          "accountName": "Tanzania Trade Core",
+          "logo": "/images/airtelmoney.png",
+          "instructions": "Send to Airtel Money number {payNumber} then enter the Transaction ID below."
+        },
+        {
+          "id": 4,
+          "network": "halopesa",
+          "displayName": "HaloPesa",
+          "isActive": true,
+          "payNumber": "2557XXXXXX",
+          "accountName": "Tanzania Trade Core",
+          "logo": "/images/halopesa.png",
+          "instructions": "Send to HaloPesa number {payNumber} then enter the Transaction ID below."
+        },
+        {
+          "id": 5,
+          "network": "azampesa",
+          "displayName": "AzamPesa",
+          "isActive": false,
+          "payNumber": "2557XXXXXX",
+          "accountName": "Tanzania Trade Core",
+          "logo": "/images/azampesa.png",
+          "instructions": "Send to AzamPesa number {payNumber} then enter the Transaction ID below."
+        }
+      ],
+      "azampayCollectionEnabled": false,
+      "beemCollectionEnabled": false,
+      "azampayAppName": "",
+      "azampayClientId": "",
+      "azampayClientSecret": "",
+      "azampayWebhookSecret": "",
+      "whatsappBot": {
+        "enabled": true,
+        "mode": "log",
+        "apiKey": "",
+        "phoneId": "",
+        "welcomeMessage": "Karibu TradeCore! Tafuta bidhaa kwa kuandika jina, mji na size. Mfano: \"viatu size 42 Dodoma\"",
+        "fallbackMessage": "Samahani, sikuipata bidhaa hiyo. Jaribu kuandika jina tofauti, mfano: kitenge, simu, viatu, mchele."
+      },
+      "loyalty": {
+        "pointsPer1000": 100,
+        "pointsToTzsRate": 100,
+        "bronzeMin": 0,
+        "silverMin": 5000,
+        "goldMin": 20000,
+        "platinumMin": 50000
+      },
+      "companyLanguages": {
+        "1": "en",
+        "3": "en",
+        "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5": "en",
+        "co_1791216966998_dzfbq0": "en",
+        "37024dc7-8fcc-4a46-b868-74802bef73de": "en"
+      },
+      "companyCurrencies": {
+        "1": "USD",
+        "3": "USD",
+        "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5": "USD",
+        "co_1791216966998_dzfbq0": "USD",
+        "37024dc7-8fcc-4a46-b868-74802bef73de": "USD"
+      },
+      "companyExchangeRates": {
+        "1": 1,
+        "3": 1,
+        "c46e38c5-4c5c-44a1-923f-a3fd483ba2d5": 1,
+        "co_1791216966998_dzfbq0": 1,
+        "37024dc7-8fcc-4a46-b868-74802bef73de": 1
+      },
+      "deletedDefaultUsers": [
+        "wholesaler",
+        "retailer",
+        "admin"
+      ],
+      "receiptConfigsByCompany": {
+        "1": {
+          "companyId": "1",
+          "companyName": "Alpha Global Retail Corp",
+          "address": "Kariakoo, Ilala, Dar es Salaam",
+          "phone": "+255747876653",
+          "email": "",
+          "tinNumber": "100-200-300",
+          "logo": "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=120&auto=format&fit=crop&q=60",
+          "isConfigured": true,
+          "configuredBy": "Root Mandate",
+          "configuredAt": "2026-11-25T20:48:23.574Z",
+          "updatedAt": "2026-11-25T20:48:23.574Z"
+        }
+      },
+      "expansionPricing": {
+        "extraBranchPriceTzs": 20000,
+        "extraStorePriceTzs": 10000
+      },
+      "globalPushEnabled": true
+    }
+  },
+  "inMemoryPushSubscriptions": [],
+  "inMemoryNotificationPreferences": {},
+  "inMemoryNotificationHistory": [
+    {
+      "id": "nlog_1795934676317_vwpe",
+      "toUserId": 9901,
+      "toUsername": "test_coadmin",
+      "toRole": "Admin",
+      "whySent": "Company Admin of Alpha Global Retail Corp",
+      "type": "expansion_approved",
+      "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+      "body": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "branches",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:44:27.985Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934676859_iacy",
+      "toUserId": 6,
+      "toUsername": "WILLIAM",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+      "type": "expansion_approved",
+      "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+      "body": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "branches",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:44:27.985Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934673520_j8lq",
+      "toUserId": 5,
+      "toUsername": "superadmin",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+      "type": "expansion_approved",
+      "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+      "body": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "branches",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:44:27.985Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934671846_hht9",
+      "toUserId": 4,
+      "toUsername": "root_mandate",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+      "type": "expansion_approved",
+      "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+      "body": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "branches",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:44:27.985Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934640274_miw2",
+      "toUserId": 9902,
+      "toUsername": "test_superadmin",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+      "type": "expansion_submitted",
+      "title": "Expansion Payment EXP-****9424-FX0P",
+      "body": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "subscriptions",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:43:59.427Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": true,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934644229_od4z",
+      "toUserId": 6,
+      "toUsername": "WILLIAM",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+      "type": "expansion_submitted",
+      "title": "Expansion Payment EXP-****9424-FX0P",
+      "body": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "subscriptions",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:43:59.427Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934639494_rule",
+      "toUserId": 5,
+      "toUsername": "superadmin",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+      "type": "expansion_submitted",
+      "title": "Expansion Payment EXP-****9424-FX0P",
+      "body": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "subscriptions",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:43:59.427Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    },
+    {
+      "id": "nlog_1795934641364_8a56",
+      "toUserId": 4,
+      "toUsername": "root_mandate",
+      "toRole": "Super Admin",
+      "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+      "type": "expansion_submitted",
+      "title": "Expansion Payment EXP-****9424-FX0P",
+      "body": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+      "relatedId": "EXP-1795934639424-FX0P",
+      "relatedPage": "subscriptions",
+      "companyId": 1,
+      "branchId": null,
+      "storeId": null,
+      "companyName": "Alpha Global Retail Corp",
+      "branchName": "",
+      "storeName": "",
+      "sentAt": "2026-11-29T06:43:59.427Z",
+      "readAt": null,
+      "clickedAt": null,
+      "delivered": false,
+      "queuedOffline": true,
+      "channel": "offline_queue"
+    }
+  ],
+  "inMemoryOfflinePushQueue": {
+    "4": [
+      {
+        "id": 1795934671846,
+        "toUserId": 4,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934671846_hht9",
+          "toUserId": 4
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934641364,
+        "toUserId": 4,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934641364_8a56",
+          "toUserId": 4
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      }
+    ],
+    "5": [
+      {
+        "id": 1795934673520,
+        "toUserId": 5,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934673520_j8lq",
+          "toUserId": 5
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934639494,
+        "toUserId": 5,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934639494_rule",
+          "toUserId": 5
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      }
+    ],
+    "6": [
+      {
+        "id": 1795934676859,
+        "toUserId": 6,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Approved) routed to Super Admin",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934676859_iacy",
+          "toUserId": 6
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      },
+      {
+        "id": 1795934644229,
+        "toUserId": 6,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Platform-level event (Expansion Payment Submitted) routed to Super Admin",
+        "type": "expansion_submitted",
+        "title": "Expansion Payment EXP-****9424-FX0P",
+        "message": "Alpha Global Retail Corp paid $ 7.69 (M-Pesa) for +1 Branch",
+        "data": {
+          "page": "subscriptions",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934644229_od4z",
+          "toUserId": 6
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:43:59.427Z"
+      }
+    ],
+    "9901": [
+      {
+        "id": 1795934676317,
+        "toUserId": 9901,
+        "companyId": 1,
+        "branchId": null,
+        "storeId": null,
+        "agentId": null,
+        "companyName": "Alpha Global Retail Corp",
+        "branchName": "",
+        "storeName": "",
+        "whySent": "Company Admin of Alpha Global Retail Corp",
+        "type": "expansion_approved",
+        "title": "Expansion Approved (EXP-RCP-20261129-TRUO)",
+        "message": "Extra Branch unlocked (5 -> 6) for Alpha Global Retail Corp",
+        "data": {
+          "page": "branches",
+          "relatedId": "EXP-1795934639424-FX0P",
+          "notificationId": "nlog_1795934676317_vwpe",
+          "toUserId": 9901
+        },
+        "isRead": false,
+        "createdAt": "2026-11-29T06:44:27.985Z"
+      }
+    ],
+    "9902": []
+  },
+  "inMemoryStateVersion": 1795934671806,
+  "savedAt": "2026-11-29T06:44:31.806Z"
 }

@@ -260,6 +260,12 @@ if ($action === 'v2_upsert_company_settings') {
     $e = $v2in['entity'] ?? $v2in['settings'] ?? $v2in;
     $cid = (string)($e['company_id'] ?? $v2in['company_id'] ?? '');
     if ($cid === '') { echo json_encode(["success" => false, "error" => "Missing company_id"]); exit(); }
+    $hasReceiptPayload = isset($e['receipt_header']) || isset($e['receipt_footer']) || (is_array($e['extra_json'] ?? null) && isset($e['extra_json']['receiptConfig']));
+    if ($hasReceiptPayload && $v2role !== '' && !in_array($v2role, ['Admin', 'Super Admin'], true)) {
+        http_response_code(403);
+        echo json_encode(["success" => false, "error" => "Only Company Admin can setup or edit receipt details."]);
+        exit();
+    }
     $fields = ['currency_code'=>'','currency_symbol'=>'','exchange_rate'=>'','tax_enabled'=>'','tax_rate'=>'','receipt_header'=>'','receipt_footer'=>'','low_stock_threshold'=>'','pos_enabled'=>'','marketplace_enabled'=>'','loyalty_enabled'=>'','sms_notifications'=>'','extra_json'=>''];
     [$uS, $uV] = tcBuildUpdate($fields, $e);
     $exists = false;
@@ -919,8 +925,325 @@ if ($action === 'v2_delete_journal_voucher') {
     if ($id === '') { echo json_encode(["success" => false, "error" => "Missing id"]); exit(); }
     $cid = (string)($v2in['company_id'] ?? $v2in['companyId'] ?? '');
     $ok = tcV2ScopedDelete($pdo, 'journal_vouchers', $id, $cid, false);
-    tcWriteAuditTrail($pdo, $cid !== '' ? $cid : null, '', $v2op, 'Voucher Delete', 'Voucher', $id, '');
+    tcWriteAuditTrail($pdo, $cid !== '' ? $cid : null, '', $v2op, 'Voucher Delete', 'Voucher', $id, '', ['id' => $id]);
     echo json_encode(["success" => $ok, "server_ts" => $now]);
     exit();
 }
+
+// ============================================================================
+// ORDER PAYMENTS & CUSTOMER RECEIVABLES (SPLIT / LATER DEBT REPAYMENTS)
+// ============================================================================
+function tcEnsureReceivablesTables($pdo) {
+    static $ensured = false;
+    if ($ensured || !$pdo) return;
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS sales_orders (
+            id VARCHAR(64) PRIMARY KEY,
+            company_id VARCHAR(64) NOT NULL,
+            branch_id VARCHAR(64) DEFAULT NULL,
+            store_id VARCHAR(64) DEFAULT NULL,
+            so_number VARCHAR(64) NOT NULL,
+            customer_id VARCHAR(64) NOT NULL,
+            customer_name VARCHAR(255) DEFAULT NULL,
+            date VARCHAR(32) NOT NULL,
+            due_date VARCHAR(32) DEFAULT NULL,
+            total DECIMAL(15,2) NOT NULL DEFAULT 0,
+            amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0,
+            balance_due DECIMAL(15,2) NOT NULL DEFAULT 0,
+            payment_method VARCHAR(32) NOT NULL DEFAULT 'Cash',
+            payment_status VARCHAR(32) NOT NULL DEFAULT 'Paid',
+            payment_reference VARCHAR(120) DEFAULT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'Completed',
+            items_json LONGTEXT DEFAULT NULL,
+            extra_json LONGTEXT DEFAULT NULL,
+            created_at BIGINT NOT NULL,
+            updated_at BIGINT NOT NULL,
+            deleted_at BIGINT DEFAULT NULL,
+            INDEX idx_so_company (company_id, deleted_at),
+            INDEX idx_so_customer (customer_id, company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS order_payments (
+            id VARCHAR(64) PRIMARY KEY,
+            order_id VARCHAR(64) NOT NULL,
+            so_number VARCHAR(64) NOT NULL,
+            customer_id VARCHAR(64) NOT NULL,
+            company_id VARCHAR(64) NOT NULL,
+            branch_id VARCHAR(64) DEFAULT NULL,
+            store_id VARCHAR(64) DEFAULT NULL,
+            amount DECIMAL(15,2) NOT NULL,
+            method VARCHAR(32) NOT NULL,
+            reference VARCHAR(128) DEFAULT NULL,
+            payment_type VARCHAR(32) NOT NULL DEFAULT 'repayment',
+            payment_date VARCHAR(32) NOT NULL,
+            received_by VARCHAR(160) NOT NULL,
+            received_by_id VARCHAR(64) DEFAULT NULL,
+            receipt_number VARCHAR(64) DEFAULT NULL,
+            notes TEXT DEFAULT NULL,
+            created_at BIGINT NOT NULL,
+            INDEX idx_op_company (company_id),
+            INDEX idx_op_customer (customer_id, company_id),
+            INDEX idx_op_order (order_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS customer_receivables (
+            id VARCHAR(64) PRIMARY KEY,
+            company_id VARCHAR(64) NOT NULL,
+            branch_id VARCHAR(64) DEFAULT NULL,
+            store_id VARCHAR(64) DEFAULT NULL,
+            customer_id VARCHAR(64) NOT NULL,
+            customer_name VARCHAR(255) NOT NULL,
+            total_debt DECIMAL(15,2) NOT NULL DEFAULT 0,
+            paid_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+            remaining_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
+            earliest_due_date VARCHAR(32) DEFAULT NULL,
+            is_overdue TINYINT(1) NOT NULL DEFAULT 0,
+            status VARCHAR(32) NOT NULL DEFAULT 'Active',
+            last_payment_at BIGINT DEFAULT NULL,
+            updated_at BIGINT NOT NULL,
+            UNIQUE KEY uniq_cr_company_cust (company_id, customer_id),
+            INDEX idx_cr_company_status (company_id, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        $ensured = true;
+    } catch (Throwable $e) {
+        error_log('[API] tcEnsureReceivablesTables: ' . $e->getMessage());
+    }
+}
+
+if ($action === 'v2_list_order_payments') {
+    tcEnsureReceivablesTables($pdo);
+    $cid = (string)($v2in['company_id'] ?? '');
+    if ($cid === '') { echo json_encode(["success" => false, "error" => "Missing company_id"]); exit(); }
+    $rows = [];
+    try {
+        $stmt = $pdo->prepare("SELECT * FROM order_payments WHERE company_id = ? ORDER BY created_at DESC");
+        $stmt->execute([$cid]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) { error_log('[API] v2_list_order_payments: ' . $e->getMessage()); }
+    echo json_encode(["success" => true, "list" => $rows, "count" => count($rows), "server_ts" => $now]);
+    exit();
+}
+
+if ($action === 'v2_upsert_order_payment') {
+    tcEnsureReceivablesTables($pdo);
+    $e = $v2in['entity'] ?? $v2in['payment'] ?? null;
+    if (!$e || !isset($e['id'])) { echo json_encode(["success" => false, "error" => "Missing payment.id"]); exit(); }
+    $cid = (string)($e['company_id'] ?? $e['companyId'] ?? $v2in['company_id'] ?? '');
+    if ($cid === '') { echo json_encode(["success" => false, "error" => "Missing company_id"]); exit(); }
+    $norm = [
+        'id' => (string)$e['id'],
+        'order_id' => (string)($e['order_id'] ?? $e['orderId'] ?? ''),
+        'so_number' => (string)($e['so_number'] ?? $e['soNumber'] ?? ''),
+        'customer_id' => (string)($e['customer_id'] ?? $e['customerId'] ?? ''),
+        'company_id' => $cid,
+        'branch_id' => isset($e['branch_id']) || isset($e['branchId']) ? (string)($e['branch_id'] ?? $e['branchId']) : null,
+        'store_id' => isset($e['store_id']) || isset($e['storeId']) ? (string)($e['store_id'] ?? $e['storeId']) : null,
+        'amount' => round((float)($e['amount'] ?? 0), 2),
+        'method' => (string)($e['method'] ?? 'Cash'),
+        'reference' => (string)($e['reference'] ?? ''),
+        'payment_type' => (string)($e['payment_type'] ?? $e['paymentType'] ?? 'initial'),
+        'payment_date' => (string)($e['payment_date'] ?? $e['paymentDate'] ?? date('Y-m-d')),
+        'received_by' => (string)($e['received_by'] ?? $e['receivedBy'] ?? $v2op),
+        'received_by_id' => isset($e['received_by_id']) || isset($e['receivedById']) ? (string)($e['received_by_id'] ?? $e['receivedById']) : null,
+        'receipt_number' => isset($e['receipt_number']) || isset($e['receiptNumber']) ? (string)($e['receipt_number'] ?? $e['receiptNumber']) : null,
+        'notes' => isset($e['notes']) ? (string)$e['notes'] : null,
+    ];
+    $fields = [
+        'order_id'=>'required','so_number'=>'required','customer_id'=>'required','company_id'=>'required',
+        'branch_id'=>'','store_id'=>'','amount'=>'required','method'=>'required','reference'=>'',
+        'payment_type'=>'required','payment_date'=>'required','received_by'=>'required','received_by_id'=>'',
+        'receipt_number'=>'','notes'=>''
+    ];
+    [$iS, $iV] = tcBuildInsert('order_payments', $fields, $norm, ['id' => $norm['id'], 'created_at' => $now]);
+    $ok = false;
+    try {
+        $stmt = $pdo->prepare(str_replace('INSERT INTO `order_payments`', 'INSERT IGNORE INTO `order_payments`', $iS));
+        $ok = $stmt->execute($iV);
+    } catch (Throwable $ex) { error_log('[API] v2_upsert_order_payment: ' . $ex->getMessage()); }
+    echo json_encode(["success" => $ok, "id" => $norm['id'], "server_ts" => $now]);
+    exit();
+}
+
+if ($action === 'v2_list_customer_receivables') {
+    tcEnsureReceivablesTables($pdo);
+    $cid = (string)($v2in['company_id'] ?? '');
+    if ($cid === '') { echo json_encode(["success" => false, "error" => "Missing company_id"]); exit(); }
+    $rows = [];
+    try {
+        $stmt = $pdo->prepare("SELECT * FROM customer_receivables WHERE company_id = ? ORDER BY updated_at DESC");
+        $stmt->execute([$cid]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) { error_log('[API] v2_list_customer_receivables: ' . $e->getMessage()); }
+    echo json_encode(["success" => true, "list" => $rows, "count" => count($rows), "server_ts" => $now]);
+    exit();
+}
+
+if ($action === 'v2_upsert_customer_receivable') {
+    tcEnsureReceivablesTables($pdo);
+    $e = $v2in['entity'] ?? $v2in['receivable'] ?? null;
+    if (!$e || !isset($e['id'])) { echo json_encode(["success" => false, "error" => "Missing receivable.id"]); exit(); }
+    $cid = (string)($e['company_id'] ?? $e['companyId'] ?? $v2in['company_id'] ?? '');
+    if ($cid === '') { echo json_encode(["success" => false, "error" => "Missing company_id"]); exit(); }
+    $norm = [
+        'id' => (string)$e['id'],
+        'company_id' => $cid,
+        'branch_id' => isset($e['branch_id']) || isset($e['branchId']) ? (string)($e['branch_id'] ?? $e['branchId']) : null,
+        'store_id' => isset($e['store_id']) || isset($e['storeId']) ? (string)($e['store_id'] ?? $e['storeId']) : null,
+        'customer_id' => (string)($e['customer_id'] ?? $e['customerId'] ?? ''),
+        'customer_name' => (string)($e['customer_name'] ?? $e['customerName'] ?? ''),
+        'total_debt' => round((float)($e['total_debt'] ?? $e['totalDebt'] ?? 0), 2),
+        'paid_amount' => round((float)($e['paid_amount'] ?? $e['paidAmount'] ?? 0), 2),
+        'remaining_balance' => round((float)($e['remaining_balance'] ?? $e['remainingBalance'] ?? 0), 2),
+        'earliest_due_date' => $e['earliest_due_date'] ?? $e['earliestDueDate'] ?? null,
+        'is_overdue' => !empty($e['is_overdue'] ?? $e['isOverdue']) ? 1 : 0,
+        'status' => (string)($e['status'] ?? 'Active'),
+        'last_payment_at' => $e['last_payment_at'] ?? $e['lastPaymentAt'] ?? $now,
+    ];
+    try {
+        $stmt = $pdo->prepare("INSERT INTO customer_receivables
+            (id, company_id, branch_id, store_id, customer_id, customer_name, total_debt, paid_amount, remaining_balance, earliest_due_date, is_overdue, status, last_payment_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON DUPLICATE KEY UPDATE
+              branch_id=VALUES(branch_id), store_id=VALUES(store_id), customer_name=VALUES(customer_name),
+              total_debt=VALUES(total_debt), paid_amount=VALUES(paid_amount), remaining_balance=VALUES(remaining_balance),
+              earliest_due_date=VALUES(earliest_due_date), is_overdue=VALUES(is_overdue), status=VALUES(status),
+              last_payment_at=VALUES(last_payment_at), updated_at=VALUES(updated_at)");
+        $ok = $stmt->execute([
+            $norm['id'], $norm['company_id'], $norm['branch_id'], $norm['store_id'],
+            $norm['customer_id'], $norm['customer_name'], $norm['total_debt'], $norm['paid_amount'],
+            $norm['remaining_balance'], $norm['earliest_due_date'], $norm['is_overdue'],
+            $norm['status'], $norm['last_payment_at'], $now
+        ]);
+        echo json_encode(["success" => $ok, "id" => $norm['id'], "server_ts" => $now]);
+    } catch (Throwable $ex) {
+        error_log('[API] v2_upsert_customer_receivable: ' . $ex->getMessage());
+        echo json_encode(["success" => false, "error" => $ex->getMessage()]);
+    }
+    exit();
+}
+
+if ($action === 'v2_record_debt_payment') {
+    tcEnsureReceivablesTables($pdo);
+    $cid = (string)($v2in['company_id'] ?? $v2in['companyId'] ?? '');
+    $custId = (string)($v2in['customer_id'] ?? $v2in['customerId'] ?? '');
+    $amount = round((float)($v2in['amount'] ?? 0), 2);
+    $method = (string)($v2in['method'] ?? 'Cash');
+    $reference = (string)($v2in['reference'] ?? '');
+    $paymentDate = (string)($v2in['payment_date'] ?? date('Y-m-d'));
+    $receivedBy = (string)($v2in['received_by'] ?? $v2op ?? 'Admin');
+    $receivedById = isset($v2in['received_by_id']) ? (string)$v2in['received_by_id'] : null;
+    $receiptNumber = (string)($v2in['receipt_number'] ?? ('DRCP-' . substr((string)$now, -6)));
+    if ($cid === '' || $custId === '' || $amount <= 0) {
+        echo json_encode(["success" => false, "error" => "Invalid debt payment parameters"]);
+        exit();
+    }
+    $allowedMethods = ['Cash', 'M-Pesa', 'Card', 'Bank'];
+    if (!in_array($method, $allowedMethods, true)) {
+        echo json_encode(["success" => false, "error" => "Unsupported payment method"]);
+        exit();
+    }
+    try {
+        $pdo->beginTransaction();
+        $updatedOrders = is_array($v2in['updated_orders'] ?? null) ? $v2in['updated_orders'] : [];
+        foreach ($updatedOrders as $uo) {
+            if (!is_array($uo) || !isset($uo['id'])) continue;
+            $uoCid = (string)($uo['companyId'] ?? $uo['company_id'] ?? $cid);
+            if ($uoCid !== $cid) {
+                $pdo->rollBack();
+                echo json_encode(["success" => false, "error" => "Company isolation violation"]);
+                exit();
+            }
+            $stmtSo = $pdo->prepare("INSERT INTO sales_orders
+                (id, company_id, branch_id, store_id, so_number, customer_id, customer_name, date, due_date, total, amount_paid, balance_due, payment_method, payment_status, payment_reference, status, items_json, extra_json, created_at, updated_at, deleted_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+                ON DUPLICATE KEY UPDATE
+                  amount_paid=VALUES(amount_paid), balance_due=VALUES(balance_due),
+                  payment_status=VALUES(payment_status), payment_reference=VALUES(payment_reference), updated_at=VALUES(updated_at)");
+            $stmtSo->execute([
+                (string)$uo['id'], $cid,
+                isset($uo['branchId']) ? (string)$uo['branchId'] : null,
+                isset($uo['storeId']) ? (string)$uo['storeId'] : null,
+                (string)($uo['soNumber'] ?? ''),
+                (string)($uo['customerId'] ?? $custId),
+                (string)($v2in['customer_name'] ?? ''),
+                (string)($uo['date'] ?? $paymentDate),
+                $uo['dueDate'] ?? null,
+                round((float)($uo['total'] ?? 0), 2),
+                round((float)($uo['amountPaid'] ?? 0), 2),
+                round((float)($uo['balanceDue'] ?? 0), 2),
+                (string)($uo['paymentMethod'] ?? 'Cash'),
+                (string)($uo['paymentStatus'] ?? 'Partially Paid'),
+                (string)($uo['paymentReference'] ?? $reference),
+                (string)($uo['status'] ?? 'Completed'),
+                isset($uo['items']) ? json_encode($uo['items']) : null,
+                json_encode($uo),
+                $now, $now
+            ]);
+        }
+
+        $payments = is_array($v2in['order_payments'] ?? null) ? $v2in['order_payments'] : [];
+        foreach ($payments as $p) {
+            if (!is_array($p) || !isset($p['id'])) continue;
+            $stmtP = $pdo->prepare("INSERT IGNORE INTO order_payments
+                (id, order_id, so_number, customer_id, company_id, branch_id, store_id, amount, method, reference, payment_type, payment_date, received_by, received_by_id, receipt_number, notes, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            $stmtP->execute([
+                (string)$p['id'],
+                (string)($p['orderId'] ?? $p['order_id'] ?? ''),
+                (string)($p['soNumber'] ?? $p['so_number'] ?? ''),
+                (string)($p['customerId'] ?? $p['customer_id'] ?? $custId),
+                $cid,
+                isset($p['branchId']) || isset($p['branch_id']) ? (string)($p['branchId'] ?? $p['branch_id']) : null,
+                isset($p['storeId']) || isset($p['store_id']) ? (string)($p['storeId'] ?? $p['store_id']) : null,
+                round((float)($p['amount'] ?? 0), 2),
+                (string)($p['method'] ?? $method),
+                (string)($p['reference'] ?? $reference),
+                (string)($p['paymentType'] ?? $p['payment_type'] ?? 'repayment'),
+                (string)($p['paymentDate'] ?? $p['payment_date'] ?? $paymentDate),
+                (string)($p['receivedBy'] ?? $p['received_by'] ?? $receivedBy),
+                $receivedById,
+                (string)($p['receiptNumber'] ?? $p['receipt_number'] ?? $receiptNumber),
+                $p['notes'] ?? null,
+                $now
+            ]);
+        }
+
+        $cr = is_array($v2in['customer_receivable'] ?? null) ? $v2in['customer_receivable'] : null;
+        if ($cr) {
+            $stmtCr = $pdo->prepare("INSERT INTO customer_receivables
+                (id, company_id, branch_id, store_id, customer_id, customer_name, total_debt, paid_amount, remaining_balance, earliest_due_date, is_overdue, status, last_payment_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE
+                  total_debt=VALUES(total_debt), paid_amount=VALUES(paid_amount), remaining_balance=VALUES(remaining_balance),
+                  earliest_due_date=VALUES(earliest_due_date), is_overdue=VALUES(is_overdue), status=VALUES(status),
+                  last_payment_at=VALUES(last_payment_at), updated_at=VALUES(updated_at)");
+            $stmtCr->execute([
+                (string)($cr['id'] ?? ("cr_{$cid}_{$custId}")),
+                $cid,
+                isset($cr['branchId']) ? (string)$cr['branchId'] : null,
+                isset($cr['storeId']) ? (string)$cr['storeId'] : null,
+                $custId,
+                (string)($cr['customerName'] ?? $v2in['customer_name'] ?? ''),
+                round((float)($cr['totalDebt'] ?? 0), 2),
+                round((float)($cr['paidAmount'] ?? 0), 2),
+                round((float)($cr['remainingBalance'] ?? 0), 2),
+                $cr['earliestDueDate'] ?? null,
+                !empty($cr['isOverdue']) ? 1 : 0,
+                (string)($cr['status'] ?? 'Active'),
+                $now,
+                $now
+            ]);
+        }
+
+        $pdo->commit();
+        tcWriteAuditTrail($pdo, $cid, $receivedById ?? '', $receivedBy, 'Debt Repayment Received', 'CustomerReceivable', $custId, (string)($v2in['customer_name'] ?? $custId), [
+            'amount' => $amount, 'method' => $method, 'reference' => $reference, 'receiptNumber' => $receiptNumber
+        ]);
+        echo json_encode(["success" => true, "receipt_number" => $receiptNumber, "applied_total" => $amount, "server_ts" => $now]);
+    } catch (Throwable $ex) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('[API] v2_record_debt_payment: ' . $ex->getMessage());
+        echo json_encode(["success" => false, "error" => $ex->getMessage()]);
+    }
+    exit();
+}
+
 

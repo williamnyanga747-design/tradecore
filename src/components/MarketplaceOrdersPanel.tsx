@@ -1,15 +1,18 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Package, CheckCircle2, XCircle, Truck, Search, ChevronDown, Store, Phone, MapPin, Calendar, FileText, ShieldCheck, Boxes, Lock, Archive, ArchiveRestore, Trash2, RotateCcw, Share2, UserCheck, DollarSign } from 'lucide-react';
-import { Company, MarketplaceOrder, MarketplaceOrderStatus, User, Affiliate, AffiliateSale } from '../types';
+import { Package, CheckCircle2, XCircle, Truck, Search, ChevronDown, Store, Phone, MapPin, Calendar, FileText, ShieldCheck, Boxes, Lock, Archive, ArchiveRestore, Trash2, RotateCcw, Share2, UserCheck, DollarSign, Building2 } from 'lucide-react';
+import { Branch, Company, MarketplaceOrder, MarketplaceOrderStatus, Settings, User, Affiliate, AffiliateSale } from '../types';
 import StatusStepper from './marketplace/StatusStepper';
 import { TZS, orderStatusLabel } from './marketplace/MarketplaceShared';
 import { sameId } from '../utils/idUtils';
 import { safeLower } from '../utils/stateHelpers';
+import { resolveOrderCompanyDetails } from '../utils/companyReceiptHelper';
 
 interface Props {
   currentCompanyId?: string | number;
   orders: MarketplaceOrder[];
   companies: Company[];
+  branches?: Branch[];
+  settings?: Settings;
   affiliates?: Affiliate[];
   affiliateSales?: AffiliateSale[];
   translate: (text: string) => string;
@@ -31,7 +34,7 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export default function MarketplaceOrdersPanel({
-  currentCompanyId, orders, companies, affiliates = [], affiliateSales = [], translate: t, currentUser, onUpdateStatus, onMutateOrders
+  currentCompanyId, orders, companies, branches = [], settings, affiliates = [], affiliateSales = [], translate: t, currentUser, onUpdateStatus, onMutateOrders
 }: Props) {
   const [filter, setFilter] = useState<MarketplaceOrderStatus | 'All'>('All');
   const [viewTab, setViewTab] = useState<ViewTab>('active');
@@ -405,6 +408,47 @@ export default function MarketplaceOrdersPanel({
                         </p>
                       </div>
                     )}
+
+                    {/* Seller Company Details Card (Company-Scoped) */}
+                    {(() => {
+                      const sellerDetails = resolveOrderCompanyDetails({
+                        order: { companyId: o.companyId },
+                        companyId: o.companyId,
+                        companies,
+                        branches,
+                        stores: [],
+                        settings
+                      });
+                      const sellerReady = sellerDetails.isConfigured || sellerDetails.isDemo;
+                      return (
+                        <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            {sellerReady && sellerDetails.logo ? (
+                              <img src={sellerDetails.logo} alt={sellerDetails.name} className="w-10 h-10 object-contain rounded-lg border bg-white p-0.5 shrink-0" />
+                            ) : (
+                              <div className="w-10 h-10 rounded-lg bg-brand/10 border border-brand/20 flex items-center justify-center text-brand font-black text-xs shrink-0">
+                                <Building2 className="w-4 h-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">{t('Seller Company Details')}</div>
+                              {sellerReady ? (
+                                <>
+                                  <div className="text-xs font-bold text-gray-900 truncate">{sellerDetails.name}</div>
+                                  <div className="text-[11px] text-gray-600 flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5">
+                                    {sellerDetails.address && <span>{sellerDetails.address}</span>}
+                                    {sellerDetails.phone && <span>{t('Phone')}: {sellerDetails.phone}</span>}
+                                    {sellerDetails.tinNumber && <span className="font-mono font-bold text-gray-800">{t('TIN')}: {sellerDetails.tinNumber}</span>}
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="text-xs font-bold text-amber-700">{t('Company details not setup')}</div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid md:grid-cols-2 gap-4">
                       {/* Items */}

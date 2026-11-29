@@ -1,16 +1,25 @@
-import React, { useState, useEffect } from 'react';
-import { SalesOrder, PurchaseOrder, Store, Customer, Supplier, StockItem, User } from '../types';
+import React, { useState, useEffect, useMemo } from 'react';
+import { SalesOrder, PurchaseOrder, Store, Customer, Supplier, StockItem, User, Company, Branch, Settings, CompanyReceiptSetup } from '../types';
 import { formatMoney, exportToExcel } from '../utils/format';
 import { handlePrintWithFallback } from '../utils/printHelper';
 import { generateSalesOrderPDF } from '../utils/pdfGenerator';
 import { 
   Printer, FileSpreadsheet, Search, Eye, ShoppingBag, Truck, Calendar, X, 
-  FileText, Upload, Building2, Check, ShieldCheck, ShieldAlert, QrCode, Lock, RefreshCw, Trash2, Share2
+  FileText, Upload, Building2, Check, ShieldCheck, ShieldAlert, QrCode, Lock, RefreshCw, Trash2, Share2, Edit3, AlertTriangle
 } from 'lucide-react';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { toast } from '../utils/toast';
 import { sameId } from '../utils/idUtils';
 import { safeLower } from '../utils/stateHelpers';
+import {
+  isCompanyAdminOnlyRole,
+  resolveOrderCompanyId,
+  getSavedReceiptSetupForCompany,
+  buildDefaultReceiptSetupForCompany,
+  resolveOrderCompanyDetails,
+  resolveReceiptHierarchyContacts
+} from '../utils/companyReceiptHelper';
+import { canViewCostAndProfit, isCompanyAdminRole } from '../utils/rbacHelper';
 
 interface ReceiptsProps {
   salesOrders: SalesOrder[];
@@ -26,10 +35,16 @@ interface ReceiptsProps {
   currentUser: User | null;
   language: 'en' | 'sw' | 'fr' | 'es';
   vatRate?: number;
+  companies?: Company[];
+  branches?: Branch[];
+  settings?: Settings;
+  currentCompanyId?: string | number | null;
+  onSaveReceiptSetup?: (companyId: string | number, setup: CompanyReceiptSetup) => Promise<void> | void;
   onUpdateSalesOrders?: (orders: SalesOrder[]) => void;
   onUpdatePurchaseOrders?: (orders: PurchaseOrder[]) => void;
   onUpdateStockItems?: (items: StockItem[]) => void;
   logAction?: (action: string, details: string) => void;
+  canViewBuyingReceipts?: boolean;
 }
 
 
@@ -48,14 +63,29 @@ export default function Receipts({
   currentUser,
   language,
   vatRate = 0.18,
+  companies = [],
+  branches = [],
+  settings,
+  currentCompanyId,
+  onSaveReceiptSetup,
   onUpdateSalesOrders,
   onUpdatePurchaseOrders,
   onUpdateStockItems,
-  logAction
+  logAction,
+  canViewBuyingReceipts
 }: ReceiptsProps) {
-  const canSetupReceipt = currentUser?.role === 'Admin' || currentUser?.role === 'Super Admin' || currentUser?.role === 'Store Admin' || currentUser?.role === 'Branch Administrator';
+  // Strictly ONLY Company Admin (Admin / Super Admin) can configure or edit receipt details
+  const canSetupReceipt = isCompanyAdminOnlyRole(currentUser);
+  const canSeeBuying = canViewBuyingReceipts !== undefined ? canViewBuyingReceipts : canViewCostAndProfit(currentUser);
+  const canVoidOrDelete = isCompanyAdminRole(currentUser);
   const [activeTab, setActiveTab] = useState<'selling' | 'buying'>('selling');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (!canSeeBuying && activeTab === 'buying') {
+      setActiveTab('selling');
+    }
+  }, [canSeeBuying, activeTab]);
   
   // Date and Store filter controls
   const [filterStoreId, setFilterStoreId] = useState<string>('all');
@@ -90,16 +120,80 @@ export default function Receipts({
   const [showSecurityCheck, setShowSecurityCheck] = useState(false);
   const [verificationAnimating, setVerificationAnimating] = useState(false);
 
-  // Logo & Branding state
-  const [customLogo, setCustomLogo] = useState<string | null>(null);
-  const currentStore = stores.find(s => s.id === currentStoreId);
-  const [companyName, setCompanyName] = useState(() => currentStore?.name || '');
-  const [companyBranch, setCompanyBranch] = useState(() => currentStore?.location || '');
-  const [companyPhone, setCompanyPhone] = useState(() => currentStore?.phone || '');
-  const [companyEmail, setCompanyEmail] = useState(() => '');
+  // One-time company-scoped receipt setup state
+  const [showSetupPanel, setShowSetupPanel] = useState(false);
   const [showBrandingConfig, setShowBrandingConfig] = useState(false);
+  const [isEditingSetup, setIsEditingSetup] = useState(false);
+  const [isSavingSetup, setIsSavingSetup] = useState(false);
   const [showWhatsAppInput, setShowWhatsAppInput] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState('');
+
+  const activeScopeCompanyId = useMemo(() => {
+    if (selectedReceipt?.order) {
+      return resolveOrderCompanyId({
+        order: selectedReceipt.order,
+        companyId: currentCompanyId ?? currentUser?.companyId,
+        stores,
+        branches
+      });
+    }
+    if (filterStoreId !== 'all') {
+      const storeCid = resolveOrderCompanyId({
+        order: { storeId: filterStoreId },
+        companyId: currentCompanyId ?? currentUser?.companyId,
+        stores,
+        branches
+      });
+      if (storeCid) return storeCid;
+    }
+    if (currentCompanyId != null && String(currentCompanyId).trim() !== '' && String(currentCompanyId) !== 'all') {
+      return String(currentCompanyId);
+    }
+    if (currentUser?.companyId != null && String(currentUser.companyId).trim() !== '') {
+      return String(currentUser.companyId);
+    }
+    const nonDemoCompany = companies.find(c => !c.isDemo) || companies[0];
+    return nonDemoCompany?.id != null ? String(nonDemoCompany.id) : null;
+  }, [selectedReceipt, filterStoreId, currentCompanyId, currentUser, stores, branches, companies]);
+
+  const activeCompanyObj = useMemo(
+    () => (activeScopeCompanyId ? companies.find(c => sameId(c.id, activeScopeCompanyId)) || null : null),
+    [companies, activeScopeCompanyId]
+  );
+
+  const savedSetupForScope = useMemo(
+    () => getSavedReceiptSetupForCompany(settings, activeScopeCompanyId),
+    [settings, activeScopeCompanyId]
+  );
+
+  const [setupDraft, setSetupDraft] = useState<CompanyReceiptSetup>(() =>
+    savedSetupForScope?.isConfigured
+      ? savedSetupForScope
+      : buildDefaultReceiptSetupForCompany({ company: activeCompanyObj, stores, branches })
+  );
+
+  useEffect(() => {
+    if (savedSetupForScope?.isConfigured) {
+      setSetupDraft(savedSetupForScope);
+      setIsEditingSetup(false);
+    } else {
+      setSetupDraft(buildDefaultReceiptSetupForCompany({ company: activeCompanyObj, stores, branches }));
+      setIsEditingSetup(canSetupReceipt);
+    }
+  }, [activeScopeCompanyId, savedSetupForScope, activeCompanyObj, stores, branches, canSetupReceipt]);
+
+  const resolvedScopeCompanyDetails = useMemo(
+    () =>
+      resolveOrderCompanyDetails({
+        order: selectedReceipt?.order || null,
+        companyId: activeScopeCompanyId,
+        companies,
+        branches,
+        stores,
+        settings
+      }),
+    [selectedReceipt, activeScopeCompanyId, companies, branches, stores, settings]
+  );
 
   useEffect(() => {
     if (selectedReceipt && selectedReceipt.type === 'selling') {
@@ -112,13 +206,8 @@ export default function Receipts({
     }
   }, [selectedReceipt, customers]);
 
-  // Load custom logo and reprint counts from localStorage on mount
+  // Load reprint counts from localStorage on mount (audit metadata only, never company branding)
   useEffect(() => {
-    const savedLogo = localStorage.getItem('tradecore_receipt_custom_logo');
-    if (savedLogo) {
-      setCustomLogo(savedLogo);
-    }
-
     try {
       const savedCounts = localStorage.getItem('tradecore_reprint_counts');
       if (savedCounts) {
@@ -145,14 +234,42 @@ export default function Receipts({
     }
   }, [selectedReceipt]);
 
+  const guardConfiguredForOrder = (order: any, type: 'selling' | 'buying') => {
+    const details = resolveOrderCompanyDetails({
+      order,
+      companyId: activeScopeCompanyId,
+      companies,
+      branches,
+      stores,
+      settings
+    });
+    if (type === 'selling' && !details.isConfigured && !details.isDemo) {
+      toast.error(translate('Please ask Company Admin to setup receipt details'));
+      return null;
+    }
+    return details;
+  };
+
   const submitWhatsAppShare = () => {
+    if (!selectedReceipt?.order) return;
+    const resolved = guardConfiguredForOrder(selectedReceipt.order, selectedReceipt.type);
+    if (!resolved) return;
+
     if (!whatsappPhone.trim()) {
       toast.error(translate('Please enter a valid phone number') || 'Please enter a valid phone number');
       return;
-    }    const cust = customers.find(c => c.id === selectedReceipt?.order.customerId);
-    const storeObj = stores.find(s => s.id === selectedReceipt?.order.storeId);
-    const compName = companyName || storeObj?.name || 'Singida Grain Millers Ltd';
+    }
+    const cust = customers.find(c => c.id === selectedReceipt?.order.customerId);
+    const compName = resolved.name || translate('Company details not setup');
     const totalDisplay = formatMoney(selectedReceipt?.order.total || 0, currency || 'USD', exchangeRate || 1);
+    const contacts = resolveReceiptHierarchyContacts({
+      order: selectedReceipt.order,
+      companyId: activeScopeCompanyId,
+      companies,
+      branches,
+      stores,
+      settings
+    });
 
     let itemsText = '';
     (selectedReceipt?.order.items || []).forEach((item: any, index: number) => {
@@ -162,7 +279,16 @@ export default function Receipts({
       itemsText += `${index + 1}. ${prodName} x ${item.qty} @ ${itemPrice}\n`;
     });
 
+    const supportLines = [
+      contacts.storePhone ? `Store (${contacts.storeName || 'Store'}): ${contacts.storePhone}` : '',
+      contacts.branchPhone ? `Branch (${contacts.branchName || 'Branch'}): ${contacts.branchPhone}` : ''
+    ].filter(Boolean);
+
     const textReceipt = `*RECEIPT / RISITI - ${compName}*\n` +
+      (resolved.phone ? `*Tel:* ${resolved.phone}\n` : '') +
+      (resolved.tinNumber ? `*TIN:* ${resolved.tinNumber}\n` : '') +
+      (contacts.storeName ? `*Store:* ${contacts.storeName}\n` : '') +
+      (contacts.branchName ? `*Branch:* ${contacts.branchName}\n` : '') +
       `-------------------------------------\n` +
       `*Order No:* ${selectedReceipt?.order.soNumber}\n` +
       `*Date / Tarehe:* ${selectedReceipt?.order.date}\n` +
@@ -171,13 +297,12 @@ export default function Receipts({
       `*Items / Bidhaa:*\n${itemsText}` +
       `-------------------------------------\n` +
       `*TOTAL / JUMLA:* *${totalDisplay}*\n\n` +
-      `Thank you for shopping with us!\nAsanteni kwa kufanya biashara nasi! 🙏✨`;
+      (supportLines.length > 0 ? `*Customer Assistance / Msaada:*\n${supportLines.join('\n')}\n\n` : '') +
+      `Thank you for shopping with us!\nAsanteni kwa kufanya biashara nasi!`;
 
-    // Try opening whatsapp
-    const cleanPhone = whatsappPhone.replace(/\D/g, ''); // strip non-numeric
+    const cleanPhone = whatsappPhone.replace(/\D/g, '');
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(textReceipt)}`;
     
-    // Copy to clipboard as robust fallback
     let copied = false;
     try {
       navigator.clipboard.writeText(textReceipt);
@@ -204,29 +329,36 @@ export default function Receipts({
 
   const submitWhatsAppPDFShare = async () => {
     if (!selectedReceipt?.order) return;
+    const resolved = guardConfiguredForOrder(selectedReceipt.order, selectedReceipt.type);
+    if (!resolved) return;
 
+    const orderStoreObj = stores.find(s => sameId(s.id, selectedReceipt.order.storeId)) || null;
+    const orderBranchObj = branches.find(b => sameId(b.id, orderStoreObj?.branchId ?? selectedReceipt.order.branchId)) || null;
     const doc = generateSalesOrderPDF({
       order: selectedReceipt.order,
       customer: customers.find(c => c.id === selectedReceipt.order.customerId) || null,
-      store: stores.find(s => s.id === selectedReceipt.order.storeId) || null,
+      store: orderStoreObj,
+      branch: orderBranchObj,
       stockItems,
       currentUser,
       currency,
       exchangeRate,
       language,
       companyDetails: {
-        name: companyName,
-        branch: companyBranch,
-        phone: companyPhone,
-        email: companyEmail,
-        logo: customLogo
+        name: resolved.name,
+        branch: resolved.address,
+        phone: resolved.phone,
+        email: resolved.email,
+        tinNumber: resolved.tinNumber,
+        logo: resolved.logo,
+        isDemo: resolved.isDemo
       },
       save: false
     });
 
     const pdfBlob = doc.output('blob');
     const pdfFile = new File([pdfBlob], `${selectedReceipt.order.soNumber}_Invoice_${selectedReceipt.order.date}.pdf`, { type: 'application/pdf' });
-    const shareData = { files: [pdfFile], title: `${companyName || 'TradeCore'} Invoice ${selectedReceipt.order.soNumber}` };
+    const shareData = { files: [pdfFile], title: `${resolved.name || 'Invoice'} ${selectedReceipt.order.soNumber}` };
 
     try {
       if (navigator.canShare && navigator.share && navigator.canShare(shareData)) {
@@ -309,32 +441,71 @@ export default function Receipts({
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canSetupReceipt) {
+      toast.error(translate('Only Company Admin can setup receipt details.'));
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = (event) => {
       const base64 = event.target?.result as string;
-      setCustomLogo(base64);
-      localStorage.setItem('tradecore_receipt_custom_logo', base64);
+      setSetupDraft(prev => ({ ...prev, logo: base64 }));
     };
     reader.readAsDataURL(file);
   };
 
   const handleRemoveCustomLogo = () => {
-    setCustomLogo(null);
-    localStorage.removeItem('tradecore_receipt_custom_logo');
+    if (!canSetupReceipt) return;
+    setSetupDraft(prev => ({ ...prev, logo: null }));
   };
 
-  const handleUpdateCompanyDetail = (key: string, value: string) => {
-    if (key === 'name') {
-      setCompanyName(value);
-    } else if (key === 'branch') {
-      setCompanyBranch(value);
-    } else if (key === 'phone') {
-      setCompanyPhone(value);
-    } else if (key === 'email') {
-      setCompanyEmail(value);
+  const handleUpdateCompanyDetail = (key: keyof CompanyReceiptSetup, value: string) => {
+    if (!canSetupReceipt) return;
+    setSetupDraft(prev => ({ ...prev, [key]: value }));
+  };
+
+  const handleSaveReceiptSetup = async () => {
+    if (!canSetupReceipt) {
+      toast.error(translate('Only Company Admin can setup receipt details.'));
+      return;
+    }
+    if (!activeScopeCompanyId) {
+      toast.error(translate('No active company selected.'));
+      return;
+    }
+    if (!setupDraft.companyName.trim()) {
+      toast.error(translate('Company name is required.'));
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextSetup: CompanyReceiptSetup = {
+      ...setupDraft,
+      companyId: activeScopeCompanyId,
+      companyName: setupDraft.companyName.trim(),
+      address: setupDraft.address.trim(),
+      phone: setupDraft.phone.trim(),
+      email: setupDraft.email.trim(),
+      tinNumber: setupDraft.tinNumber.trim(),
+      isConfigured: true,
+      configuredBy: savedSetupForScope?.configuredBy || currentUser?.name || currentUser?.username || 'Company Admin',
+      configuredAt: savedSetupForScope?.configuredAt || nowIso,
+      updatedAt: nowIso
+    };
+
+    try {
+      setIsSavingSetup(true);
+      await onSaveReceiptSetup?.(activeScopeCompanyId, nextSetup);
+      setSetupDraft(nextSetup);
+      setIsEditingSetup(false);
+      toast.success(translate('Receipt setup saved for this company!'));
+      logAction?.('Receipt Setup Saved', `Saved one-time receipt details for ${nextSetup.companyName} (Company #${activeScopeCompanyId})`);
+    } catch (err: any) {
+      toast.error(err?.message || translate('Failed to save receipt setup'));
+    } finally {
+      setIsSavingSetup(false);
     }
   };
 
@@ -354,23 +525,249 @@ export default function Receipts({
     return stockItems.find(p => sameId(p.id, id)) || { name: 'Item description', code: 'N/A' };
   };
 
-  const getActiveCompany = () => {
+  const getCompanyViewModel = (order?: any) => {
+    const resolved = order
+      ? resolveOrderCompanyDetails({
+          order,
+          companyId: activeScopeCompanyId,
+          companies,
+          branches,
+          stores,
+          settings
+        })
+      : resolvedScopeCompanyDetails;
+
+    const configuredOrDemo = resolved.isConfigured || resolved.isDemo;
+    const displayName = configuredOrDemo ? resolved.name : translate('Company details not setup');
+    const initialsSource = resolved.name || activeCompanyObj?.name || 'CO';
     return {
-      id: 'custom',
-      name: companyName,
-      branch: companyBranch,
-      phone: companyPhone,
-      email: companyEmail,
-      logoColor: '#b45309',
-      badgeText: 'CUSTOM BRAND',
-      svgLogo: customLogo ? (
-        <img src={customLogo} alt="Custom Business Logo" className="w-14 h-14 object-contain rounded-lg border shadow-sm" />
+      ...resolved,
+      configuredOrDemo,
+      name: displayName,
+      branch: configuredOrDemo ? resolved.address : '',
+      phone: configuredOrDemo ? resolved.phone : '',
+      email: configuredOrDemo ? resolved.email : '',
+      tinNumber: configuredOrDemo ? resolved.tinNumber : '',
+      svgLogo: configuredOrDemo && resolved.logo ? (
+        <img src={resolved.logo} alt={displayName} className="w-14 h-14 object-contain rounded-lg border shadow-sm" />
       ) : (
         <div className="w-12 h-12 rounded-xl bg-brand/10 border border-brand/20 flex items-center justify-center text-brand font-black text-xl shadow-inner no-print">
-          {companyName.slice(0, 2).toUpperCase()}
+          {initialsSource.slice(0, 2).toUpperCase()}
         </div>
       )
     };
+  };
+
+  const renderReceiptSetupCard = (compactInModal = false) => {
+    const hasSaved = !!savedSetupForScope?.isConfigured;
+    const companyLabel = activeCompanyObj?.name || (activeScopeCompanyId ? `Company #${activeScopeCompanyId}` : translate('Company'));
+
+    return (
+      <div className={`${compactInModal ? 'p-4 bg-gray-50/70 border-b' : 'bg-white rounded-xl border border-gray-200 shadow-sm p-5'} text-xs no-print animate-fade-in space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${hasSaved ? 'bg-emerald-50 text-emerald-600 border border-emerald-200' : 'bg-amber-50 text-amber-600 border border-amber-200'}`}>
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-black text-gray-900 text-xs uppercase tracking-wider">
+                  {translate('Configure Custom Company Details')}
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                  {companyLabel}
+                </span>
+                {hasSaved ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    ✓ {translate('Saved Receipt Setup')}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                    {translate('Company details not setup')}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                {canSetupReceipt
+                  ? translate('One-time setup saved per company for all Selling Invoices and PDF receipts.')
+                  : translate('Only Company Admin can setup receipt details.')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!canSetupReceipt && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                <Lock className="w-3 h-3" /> {translate('Read-Only View')}
+              </span>
+            )}
+            {canSetupReceipt && hasSaved && !isEditingSetup && (
+              <button
+                type="button"
+                onClick={() => setIsEditingSetup(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand text-white hover:bg-brand-hover font-bold text-xs transition shadow-xs cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" /> {translate('Edit')}
+              </button>
+            )}
+            {canSetupReceipt && isEditingSetup && hasSaved && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (savedSetupForScope) setSetupDraft(savedSetupForScope);
+                  setIsEditingSetup(false);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 font-bold text-xs transition cursor-pointer"
+              >
+                {translate('Cancel')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Non-admin read-only OR Admin viewing already saved setup without clicking Edit */}
+        {(!canSetupReceipt || !isEditingSetup) ? (
+          hasSaved && savedSetupForScope ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 items-center">
+              <div className="flex items-center gap-3 sm:col-span-2 lg:col-span-1">
+                {savedSetupForScope.logo ? (
+                  <img src={savedSetupForScope.logo} alt={savedSetupForScope.companyName} className="w-12 h-12 object-contain rounded-lg border bg-white p-1" />
+                ) : (
+                  <div className="w-12 h-12 rounded-lg bg-brand/10 border border-brand/20 flex items-center justify-center text-brand font-black text-base">
+                    {(savedSetupForScope.companyName || 'CO').slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold text-gray-400 uppercase">{translate('Company Name')}</div>
+                  <div className="font-bold text-gray-900 truncate">{savedSetupForScope.companyName}</div>
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-gray-400 uppercase">{translate('Branch Location / Address')}</div>
+                <div className="font-semibold text-gray-800">{savedSetupForScope.address || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-gray-400 uppercase">{translate('Contact Hotline / Phone')}</div>
+                <div className="font-semibold text-gray-800">{savedSetupForScope.phone || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-gray-400 uppercase">{translate('Authorized Email Address')}</div>
+                <div className="font-semibold text-gray-800 truncate">{savedSetupForScope.email || '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold text-gray-400 uppercase">{translate('Tax Identification Number (TIN)')}</div>
+                <div className="font-mono font-bold text-gray-900">{savedSetupForScope.tinNumber || '—'}</div>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-3 text-amber-900">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+              <div>
+                <div className="font-bold text-xs">{translate('Please ask Company Admin to setup receipt details')}</div>
+                <div className="text-[11px] text-amber-800 mt-0.5">
+                  {translate('Only Company Admin can setup receipt details.')}
+                </div>
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="md:col-span-2 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-500">{translate('Business / Company Name')} *</label>
+                  <input
+                    type="text"
+                    value={setupDraft.companyName}
+                    onChange={(e) => handleUpdateCompanyDetail('companyName', e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
+                    placeholder={translate('Enter registered company name')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-500">{translate('Branch Location / Address')}</label>
+                  <input
+                    type="text"
+                    value={setupDraft.address}
+                    onChange={(e) => handleUpdateCompanyDetail('address', e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
+                    placeholder={translate('Enter company street or branch address')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-500">{translate('Contact Hotline / Phone')}</label>
+                  <input
+                    type="text"
+                    value={setupDraft.phone}
+                    onChange={(e) => handleUpdateCompanyDetail('phone', e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
+                    placeholder="+255 ..."
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-500">{translate('Authorized Email Address')}</label>
+                  <input
+                    type="email"
+                    value={setupDraft.email}
+                    onChange={(e) => handleUpdateCompanyDetail('email', e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
+                    placeholder="accounts@company.co.tz"
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="text-[10px] font-bold text-gray-500">{translate('Tax Identification Number (TIN)')}</label>
+                  <input
+                    type="text"
+                    value={setupDraft.tinNumber}
+                    onChange={(e) => handleUpdateCompanyDetail('tinNumber', e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-mono font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
+                    placeholder="e.g. 104-552-881"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between space-y-3 border-t md:border-t-0 md:border-l border-gray-200 md:pl-4">
+              <div>
+                <label className="text-[10px] font-bold text-gray-500 block tracking-wider uppercase mb-1.5">{translate('Company Logo')}</label>
+                <div className="flex items-center gap-2">
+                  <label className="cursor-pointer bg-white border border-dashed border-gray-300 hover:border-brand/40 hover:bg-gray-50 rounded-lg px-3 py-2 flex items-center gap-2 text-xs font-semibold text-gray-600 shadow-sm flex-1 justify-center transition">
+                    <Upload className="w-4 h-4 text-brand" />
+                    {translate('Upload Logo PNG/JPG')}
+                    <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                  </label>
+                  {setupDraft.logo && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCustomLogo}
+                      className="px-2.5 py-2 text-xs text-red-600 hover:bg-red-50 border border-red-100 rounded-lg font-bold"
+                    >
+                      {translate('Remove')}
+                    </button>
+                  )}
+                </div>
+                {setupDraft.logo && (
+                  <div className="flex items-center gap-2 bg-white/70 p-1.5 rounded-lg border border-gray-200 mt-2">
+                    <img src={setupDraft.logo} className="w-9 h-9 object-contain rounded border bg-white" alt="Company Logo" />
+                    <div className="text-[10px] text-gray-500 font-medium truncate">{translate('Logo ready')}</div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={isSavingSetup}
+                onClick={handleSaveReceiptSetup}
+                className="w-full py-2.5 px-4 bg-brand hover:bg-brand-hover text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-60"
+              >
+                <Check className="w-4 h-4" />
+                {isSavingSetup ? translate('Saving...') : translate('Save Receipt Setup')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   // Filters
@@ -414,10 +811,21 @@ export default function Receipts({
 
   // EXPORT RECEIPT DIRECTLY TO EXCEL (.XLS)
   const handleExportExcel = (type: 'selling' | 'buying', order: any) => {
+    const resolved = guardConfiguredForOrder(order, type);
+    if (!resolved) return;
+
     const isSelling = type === 'selling';
     const store = getStoreDetails(order.storeId);
+    const contacts = resolveReceiptHierarchyContacts({
+      order,
+      companyId: activeScopeCompanyId,
+      companies,
+      branches,
+      stores,
+      settings
+    });
     const clientName = isSelling ? getCustomerName(order.customerId) : getSupplierName(order.supplierId);
-    const comp = getActiveCompany();
+    const comp = getCompanyViewModel(order);
     
     // VAT Breakdowns
     const taxableBasis = order.total / (1 + vatRate);
@@ -432,7 +840,14 @@ export default function Receipts({
         </tr>
         <tr>
           <td colspan="5" style="text-align: center; color: #6b7280; font-size: 11px;">
-            ${comp.branch} • Tel: ${comp.phone} • Email: ${comp.email}
+            ${[
+              comp.branch,
+              comp.phone ? `Company Tel: ${comp.phone}` : '',
+              contacts.branchPhone ? `Branch Tel: ${contacts.branchPhone}` : '',
+              contacts.storePhone ? `Store Tel: ${contacts.storePhone}` : '',
+              comp.email ? `Email: ${comp.email}` : '',
+              comp.tinNumber ? `TIN: ${comp.tinNumber}` : ''
+            ].filter(Boolean).join(' • ')}
           </td>
         </tr>
         <tr><td colspan="5"></td></tr>
@@ -442,7 +857,7 @@ export default function Receipts({
         </tr>
         <tr>
           <td colspan="3">Date: ${order.date}</td>
-          <td colspan="2" style="text-align: right;">Store: ${store.name}</td>
+          <td colspan="2" style="text-align: right;">Store: ${store.name}${contacts.storePhone ? ` (${contacts.storePhone})` : ''}${contacts.branchName ? ` • Branch: ${contacts.branchName}${contacts.branchPhone ? ` (${contacts.branchPhone})` : ''}` : ''}</td>
         </tr>
         <tr>
           <td colspan="3">${isSelling ? 'Customer/Client:' : 'Supplier:'} ${clientName}</td>
@@ -509,6 +924,10 @@ export default function Receipts({
   };
 
   const triggerPDFPrint = () => {
+    if (selectedReceipt) {
+      const resolved = guardConfiguredForOrder(selectedReceipt.order, selectedReceipt.type);
+      if (!resolved) return;
+    }
     handlePrintWithFallback((title, desc) => {
       setConfirmModal({
         isOpen: true,
@@ -521,11 +940,11 @@ export default function Receipts({
 
   return (
     <div className="space-y-6">
-      {/* Receipts tab list */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-2 flex gap-1 no-print animate-fade-in">
+      {/* Receipts tab list + Receipt Setup toggle */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-2 flex flex-wrap gap-1.5 items-center no-print animate-fade-in">
         <button
           onClick={() => { setActiveTab('selling'); setSearchQuery(''); }}
-          className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
+          className={`flex-1 min-w-[180px] py-2.5 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
             activeTab === 'selling'
               ? 'bg-brand text-white shadow-sm'
               : 'hover:bg-gray-50 text-gray-600'
@@ -533,17 +952,57 @@ export default function Receipts({
         >
           <ShoppingBag className="w-4 h-4" /> {translate('Selling Invoices / Receipts')}
         </button>
+        {canSeeBuying && (
+          <button
+            onClick={() => { setActiveTab('buying'); setSearchQuery(''); }}
+            className={`flex-1 min-w-[180px] py-2.5 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
+              activeTab === 'buying'
+                ? 'bg-brand text-white shadow-sm'
+                : 'hover:bg-gray-50 text-gray-600'
+            }`}
+          >
+            <Truck className="w-4 h-4" /> {translate('Buying Receipts / Purchase Invoices')}
+          </button>
+        )}
         <button
-          onClick={() => { setActiveTab('buying'); setSearchQuery(''); }}
-          className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
-            activeTab === 'buying'
-              ? 'bg-brand text-white shadow-sm'
-              : 'hover:bg-gray-50 text-gray-600'
+          type="button"
+          onClick={() => setShowSetupPanel(prev => !prev)}
+          className={`py-2.5 px-4 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 border ${
+            showSetupPanel
+              ? 'bg-amber-100 text-amber-900 border-amber-300'
+              : savedSetupForScope?.isConfigured
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
           }`}
         >
-          <Truck className="w-4 h-4" /> {translate('Buying Receipts / Purchase Invoices')}
+          <Building2 className="w-4 h-4" />
+          {translate('Receipt Setup')}
+          {!canSetupReceipt && <Lock className="w-3 h-3 opacity-70" />}
         </button>
       </div>
+
+      {/* Warning banner when live company receipt details are not yet setup */}
+      {!savedSetupForScope?.isConfigured && !resolvedScopeCompanyDetails.isDemo && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 text-amber-900 text-xs">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="font-bold">
+              {translate('Please ask Company Admin to setup receipt details')}
+            </span>
+          </div>
+          {canSetupReceipt && (
+            <button
+              type="button"
+              onClick={() => { setShowSetupPanel(true); setIsEditingSetup(true); }}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+            >
+              {translate('Configure Custom Company Details')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {showSetupPanel && renderReceiptSetupCard(false)}
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-col md:flex-row gap-4 items-center justify-between no-print">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 w-full">
@@ -666,9 +1125,14 @@ export default function Receipts({
                         )}
                         {so.paymentStatus && (
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            so.paymentStatus === 'Paid' ? 'bg-emerald-100 text-emerald-800' : (so.paymentStatus === 'Credit' ? 'bg-rose-100 text-rose-800' : 'bg-yellow-100 text-yellow-800')
+                            so.paymentStatus === 'Paid' ? 'bg-emerald-100 text-emerald-800' : (so.paymentStatus === 'Credit' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800')
                           }`}>
-                            {so.paymentStatus}
+                            {translate(so.paymentStatus)}
+                          </span>
+                        )}
+                        {(so.returnedAmount || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800">
+                            {so.creditNoteNumber || translate('Returned')} (-{formatMoney(so.returnedAmount || 0, currency, exchangeRate)})
                           </span>
                         )}
                       </td>
@@ -684,7 +1148,7 @@ export default function Receipts({
                             <Eye className="w-3.5 h-3.5" /> {translate('View')}
                           </button>
 
-                          {(currentUser?.role === 'Admin' || currentUser?.role === 'Super Admin') && (
+                          {canVoidOrDelete && (
                             <>
                               {so.status === 'Voided' ? (
                                 <button
@@ -800,6 +1264,16 @@ export default function Receipts({
           : selectedReceipt.order.poNumber;
         const printCount = reprintCounts[docId] || 1;
         const auditHash = generateAuditHash(selectedReceipt.order, currentUser?.name || 'Cashier Terminal 1');
+        const orderCompany = getCompanyViewModel(selectedReceipt.order);
+        const orderContacts = resolveReceiptHierarchyContacts({
+          order: selectedReceipt.order,
+          companyId: activeScopeCompanyId,
+          companies,
+          branches,
+          stores,
+          settings
+        });
+        const isSellingBlocked = selectedReceipt.type === 'selling' && !orderCompany.configuredOrDemo;
 
         return (
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
@@ -829,7 +1303,7 @@ export default function Receipts({
                   </div>
                 </div>
 
-                {/* Horizontal-scrollable action buttons on mobile screens to prevent layout breaking or cut-offs */}
+                {/* Horizontal-scrollable action buttons on mobile screens */}
                 <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap scrollbar-none pb-1 md:pb-0 md:flex-wrap md:overflow-visible">
                   <button
                     onClick={handleVerifySecStamp}
@@ -845,85 +1319,94 @@ export default function Receipts({
                   </button>
                   {/* Export excel */}
                   <button
+                    disabled={isSellingBlocked}
                     onClick={() => handleExportExcel(selectedReceipt.type, selectedReceipt.order)}
-                    className="bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm"
-                    title="Export directly to real Excel formatted file"
+                    className="bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
+                    title={isSellingBlocked ? translate('Please ask Company Admin to setup receipt details') : 'Export directly to real Excel formatted file'}
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> Excel
                   </button>
                   <button
+                    disabled={isSellingBlocked}
                     onClick={triggerPDFPrint}
-                    className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm"
+                    className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
+                    title={isSellingBlocked ? translate('Please ask Company Admin to setup receipt details') : (translate('Print') || 'Print')}
                   >
                     <Printer className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> {translate('Print') || 'Print'}
                   </button>
                   {selectedReceipt.type === 'selling' && (
                     <button
+                      disabled={isSellingBlocked}
                       onClick={() => {
+                        const resolved = guardConfiguredForOrder(selectedReceipt.order, selectedReceipt.type);
+                        if (!resolved) return;
                         generateSalesOrderPDF({
                           order: selectedReceipt.order,
                           customer: customers.find(c => c.id === selectedReceipt.order.customerId) || null,
-                          store: stores.find(s => s.id === selectedReceipt.order.storeId) || null,
+                          store: orderContacts.store || stores.find(s => sameId(s.id, selectedReceipt.order.storeId)) || null,
+                          branch: orderContacts.branch,
                           stockItems,
                           currentUser,
                           currency,
                           exchangeRate,
                           language,
                           companyDetails: {
-                            name: companyName,
-                            branch: companyBranch,
-                            phone: companyPhone,
-                            email: companyEmail,
-                            logo: customLogo
+                            name: resolved.name,
+                            branch: resolved.address,
+                            phone: resolved.phone,
+                            email: resolved.email,
+                            tinNumber: resolved.tinNumber,
+                            logo: resolved.logo,
+                            isDemo: resolved.isDemo
                           }
                         });
                         if (logAction) {
                           logAction('Generated PDF Invoice', `Downloaded PDF invoice for sales ledger ${selectedReceipt.order.soNumber}`);
                         }
                       }}
-                      className="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm"
-                      title={translate('Download professional PDF Invoice') || 'Download professional PDF Invoice'}
+                      className="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
+                      title={isSellingBlocked ? translate('Please ask Company Admin to setup receipt details') : (translate('Download professional PDF Invoice') || 'Download professional PDF Invoice')}
                     >
                       <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-600" /> PDF Invoice
                     </button>
                   )}
                   {selectedReceipt.type === 'selling' && (
                     <button
+                      disabled={isSellingBlocked}
                       onClick={() => setShowWhatsAppInput(!showWhatsAppInput)}
-                      className={`px-2.5 py-1.5 border rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm ${
+                      className={`px-2.5 py-1.5 border rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed ${
                         showWhatsAppInput 
                           ? 'bg-[#128C7E] text-white border-[#128C7E]' 
                           : 'bg-[#25D366] hover:bg-[#128C7E] text-white border-[#25D366]'
                       }`}
-                      title={translate('Share via WhatsApp') || 'Share via WhatsApp'}
+                      title={isSellingBlocked ? translate('Please ask Company Admin to setup receipt details') : (translate('Share via WhatsApp') || 'Share via WhatsApp')}
                     >
                       <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" /> WhatsApp
                     </button>
                   )}
                   {selectedReceipt.type === 'selling' && (
                     <button
+                      disabled={isSellingBlocked}
                       onClick={submitWhatsAppPDFShare}
-                      className="bg-[#075E54] hover:bg-[#054D44] text-white border border-[#075E54] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm"
-                      title={translate('Share professional PDF invoice via WhatsApp') || 'Share professional PDF invoice via WhatsApp'}
+                      className="bg-[#075E54] hover:bg-[#054D44] text-white border border-[#075E54] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
+                      title={isSellingBlocked ? translate('Please ask Company Admin to setup receipt details') : (translate('Share professional PDF invoice via WhatsApp') || 'Share professional PDF invoice via WhatsApp')}
                     >
                       <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" /> WhatsApp PDF
                     </button>
                   )}
-                                    {/* Toggle receipt config settings */}
-                  {canSetupReceipt && (
-                    <button
-                      onClick={() => setShowBrandingConfig(!showBrandingConfig)}
-                      className={`border px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm ${
-                        showBrandingConfig 
-                          ? 'bg-amber-100 text-amber-800 border-amber-300' 
-                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
-                      }`}
-                      title={translate('Configure Custom Company Details') || 'Configure custom details'}
-                    >
-                      <Building2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                      {showBrandingConfig ? (translate('Hide Settings') || 'Hide Settings') : (translate('Receipt Setup') || 'Receipt Setup')}
-                    </button>
-                  )}
+                  {/* Toggle receipt setup section (Company Admin edits, non-admins read-only) */}
+                  <button
+                    onClick={() => setShowBrandingConfig(!showBrandingConfig)}
+                    className={`border px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition shrink-0 shadow-sm ${
+                      showBrandingConfig 
+                        ? 'bg-amber-100 text-amber-800 border-amber-300' 
+                        : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+                    }`}
+                    title={translate('Configure Custom Company Details') || 'Configure custom details'}
+                  >
+                    <Building2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    {showBrandingConfig ? (translate('Hide Settings') || 'Hide Settings') : (translate('Receipt Setup') || 'Receipt Setup')}
+                  </button>
                   <button
                     onClick={() => { setSelectedReceipt(null); setShowSecurityCheck(false); }}
                     className="p-1.5 hover:bg-gray-200 rounded text-gray-500 ml-1 shrink-0"
@@ -933,8 +1416,32 @@ export default function Receipts({
                 </div>
               </div>
 
+              {/* Blocking alert banner if live company has not yet saved Receipt Setup */}
+              {isSellingBlocked && (
+                <div className="mx-4 mt-4 bg-red-50 border border-red-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 no-print">
+                  <div className="flex items-start gap-2.5 text-red-900 text-xs">
+                    <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-black text-xs">{translate('Please ask Company Admin to setup receipt details')}</div>
+                      <div className="text-[11px] text-red-700 mt-0.5">
+                        {translate('Invoice PDF, Print, Excel, and WhatsApp sharing are disabled until Company Admin saves Custom Company Details.')}
+                      </div>
+                    </div>
+                  </div>
+                  {canSetupReceipt && (
+                    <button
+                      type="button"
+                      onClick={() => { setShowBrandingConfig(true); setIsEditingSetup(true); }}
+                      className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
+                    >
+                      {translate('Configure Custom Company Details')}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* WhatsApp Receipt Panel */}
-              {showWhatsAppInput && (
+              {showWhatsAppInput && !isSellingBlocked && (
                 <div className="p-4 bg-emerald-50 border-b no-print text-xs animate-fade-in space-y-2">
                   <label className="text-[10px] font-bold text-emerald-800 block tracking-wider uppercase">
                     {translate('Share via WhatsApp') || 'Share via WhatsApp'}
@@ -957,81 +1464,10 @@ export default function Receipts({
                 </div>
               )}
 
-              {/* CUSTOM COMPANY BRANDING DETAILS & LOGO UPLOADER (No-Print) */}
-              {canSetupReceipt && showBrandingConfig && (
-                <div className="p-4 bg-gray-50/50 border-b grid grid-cols-1 md:grid-cols-3 gap-4 no-print text-xs animate-fade-in shrink-0 max-h-[35vh] overflow-y-auto">
-                  <div className="md:col-span-2 space-y-3">
-                    <span className="text-[10px] font-bold text-gray-500 block tracking-wider uppercase">Configure Custom Company Details</span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-gray-400">Business / Company Name</label>
-                        <input 
-                          type="text" 
-                          value={companyName}
-                          onChange={(e) => handleUpdateCompanyDetail('name', e.target.value)}
-                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
-                          placeholder="Singida Grain Millers Ltd"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-gray-400">Branch Location / Address</label>
-                        <input 
-                          type="text" 
-                          value={companyBranch}
-                          onChange={(e) => handleUpdateCompanyDetail('branch', e.target.value)}
-                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
-                          placeholder="Central Depot, Singida-Dodoma Rd"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-gray-400">Contact Hotline / Phone</label>
-                        <input 
-                          type="text" 
-                          value={companyPhone}
-                          onChange={(e) => handleUpdateCompanyDetail('phone', e.target.value)}
-                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
-                          placeholder="+255 26 250 1234"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-gray-400">Authorized Email Address</label>
-                        <input 
-                          type="text" 
-                          value={companyEmail}
-                          onChange={(e) => handleUpdateCompanyDetail('email', e.target.value)}
-                          className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg outline-none bg-white font-semibold text-gray-800 focus:ring-1 focus:ring-brand"
-                          placeholder="logistics@singidagrain.co.tz"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col justify-between space-y-2.5 border-t md:border-t-0 md:border-l border-gray-200 md:pl-4">
-                    <div>
-                      <label className="text-[10px] font-bold text-gray-500 block tracking-wider uppercase mb-1.5">Company Logo</label>
-                      <div className="flex items-center gap-2">
-                        <label className="cursor-pointer bg-white border border-dashed border-gray-300 hover:border-brand/40 hover:bg-gray-50 rounded-lg px-3 py-2 flex items-center gap-2 text-xs font-semibold text-gray-600 shadow-sm flex-1 justify-center transition">
-                          <Upload className="w-4 h-4 text-brand" />
-                          Upload Logo PNG/JPG
-                          <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
-                        </label>
-                        {customLogo && (
-                          <button
-                            onClick={handleRemoveCustomLogo}
-                            className="px-2.5 py-2 text-xs text-red-600 hover:bg-red-50 border border-red-100 rounded-lg font-bold"
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {customLogo && (
-                      <div className="flex items-center gap-2 bg-white/50 p-1.5 rounded-lg border border-gray-100">
-                        <img src={customLogo} className="w-9 h-9 object-contain rounded border bg-white" alt="Custom Logo Thumbnail" />
-                        <div className="text-[10px] text-gray-500 font-medium truncate">Custom logo loaded & saved</div>
-                      </div>
-                    )}
-                  </div>
+              {/* CUSTOM COMPANY BRANDING DETAILS & ONE-TIME SETUP (No-Print) */}
+              {showBrandingConfig && (
+                <div className="shrink-0 max-h-[42vh] overflow-y-auto">
+                  {renderReceiptSetupCard(true)}
                 </div>
               )}
 
@@ -1087,17 +1523,24 @@ export default function Receipts({
                     <div className="border-b-2 border-gray-100 pb-6 mb-6 flex flex-col md:flex-row md:items-start justify-between gap-6">
                       <div className="flex items-start gap-4">
                         <div className="flex-shrink-0">
-                          {getActiveCompany().svgLogo}
+                          {orderCompany.svgLogo}
                         </div>
                         <div>
                           <h2 className="text-xl font-black text-gray-900 tracking-tight">
-                            {getActiveCompany().name}
+                            {orderCompany.name}
                           </h2>
-                          <div className="text-xs text-gray-500 mt-1 font-semibold space-y-0.5 leading-relaxed">
-                            <div>Branch depot: <span className="text-gray-800">{getActiveCompany().branch}</span></div>
-                            <div>Contact hotline: <span className="text-gray-800">{getActiveCompany().phone}</span></div>
-                            <div>Authorized Email: <span className="text-gray-800">{getActiveCompany().email}</span></div>
-                          </div>
+                          {orderCompany.configuredOrDemo ? (
+                            <div className="text-xs text-gray-500 mt-1 font-semibold space-y-0.5 leading-relaxed">
+                              {orderCompany.branch && <div>{translate('Address') || 'Address'}: <span className="text-gray-800">{orderCompany.branch}</span></div>}
+                              {orderCompany.phone && <div>{translate('Phone') || 'Phone'}: <span className="text-gray-800">{orderCompany.phone}</span></div>}
+                              {orderCompany.email && <div>{translate('Email') || 'Email'}: <span className="text-gray-800">{orderCompany.email}</span></div>}
+                              {orderCompany.tinNumber && <div>{translate('TIN') || 'TIN'}: <span className="text-gray-900 font-mono font-bold">{orderCompany.tinNumber}</span></div>}
+                            </div>
+                          ) : (
+                            <div className="text-xs text-amber-700 font-bold mt-1">
+                              {translate('Please ask Company Admin to setup receipt details')}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1137,6 +1580,11 @@ export default function Receipts({
                         <div className="text-gray-500 font-medium mt-0.5">
                           {getStoreDetails(selectedReceipt.order.storeId).location}
                         </div>
+                        {orderContacts.branchName && (
+                          <div className="text-gray-600 font-medium mt-0.5">
+                            {translate('Branch') || 'Branch'}: {orderContacts.branchName}
+                          </div>
+                        )}
                       </div>
 
                       <div className="sm:text-right">
@@ -1204,6 +1652,46 @@ export default function Receipts({
                             {formatMoney(selectedReceipt.order.total, currency, exchangeRate)}
                           </span>
                         </div>
+                        {selectedReceipt.type === 'selling' && (
+                          <div className="space-y-1.5 pt-1 text-xs border-t border-gray-200 mt-2">
+                            <div className="flex justify-between font-semibold text-gray-600">
+                              <span>{translate('Payment Status')}</span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                selectedReceipt.order.paymentStatus === 'Paid'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : selectedReceipt.order.paymentStatus === 'Credit'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {translate(selectedReceipt.order.paymentStatus || 'Paid')}
+                              </span>
+                            </div>
+                            <div className="flex justify-between font-semibold text-emerald-700">
+                              <span>{translate('Paid Now')}</span>
+                              <span className="font-mono">
+                                {formatMoney(
+                                  typeof selectedReceipt.order.amountPaid === 'number'
+                                    ? selectedReceipt.order.amountPaid
+                                    : (selectedReceipt.order.paymentStatus === 'Credit' ? 0 : selectedReceipt.order.total),
+                                  currency,
+                                  exchangeRate
+                                )}
+                              </span>
+                            </div>
+                            {((selectedReceipt.order.balanceDue ?? (selectedReceipt.order.paymentStatus === 'Credit' ? selectedReceipt.order.total : 0)) > 0.005) && (
+                              <div className="flex justify-between font-bold text-rose-700">
+                                <span>{translate('Balance Due')}{selectedReceipt.order.dueDate ? ` (${selectedReceipt.order.dueDate})` : ''}</span>
+                                <span className="font-mono">
+                                  {formatMoney(
+                                    selectedReceipt.order.balanceDue ?? selectedReceipt.order.total,
+                                    currency,
+                                    exchangeRate
+                                  )}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1218,8 +1706,33 @@ export default function Receipts({
                       </div>
                     </div>
 
+                    {/* Customer Assistance / Support Contacts (Store & Branch only; Company hotline is in top header) */}
+                    {(orderContacts.storePhone || orderContacts.branchPhone) && (
+                      <div className="mt-8 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">
+                          {translate('Customer Assistance') || 'Customer Assistance'}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {orderContacts.storePhone && (
+                            <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                              <div className="text-[10px] font-bold uppercase text-slate-400">{translate('Store Tel') || 'Store Tel'}</div>
+                              <div className="font-bold text-slate-800 truncate">{orderContacts.storeName || translate('Store')}</div>
+                              <div className="font-mono font-bold text-brand mt-0.5">{orderContacts.storePhone}</div>
+                            </div>
+                          )}
+                          {orderContacts.branchPhone && (
+                            <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                              <div className="text-[10px] font-bold uppercase text-slate-400">{translate('Branch Tel') || 'Branch Tel'}</div>
+                              <div className="font-bold text-slate-800 truncate">{orderContacts.branchName || translate('Branch')}</div>
+                              <div className="font-mono font-bold text-brand mt-0.5">{orderContacts.branchPhone}</div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Thermal Note */}
-                    <div className="mt-12 text-center text-[10px] text-gray-400 border-t pt-4 font-bold tracking-widest uppercase">
+                    <div className="mt-8 text-center text-[10px] text-gray-400 border-t pt-4 font-bold tracking-widest uppercase">
                       Global TradeCore ERP Workspace • System Secure Certified • All rights reserved 2026.
                     </div>
                   </div>
@@ -1241,14 +1754,21 @@ export default function Receipts({
                     {/* Centered Business Header */}
                     <div className="text-center space-y-1 pb-4 border-b border-dashed border-gray-300">
                       <div className="flex justify-center mb-1 text-gray-800">
-                        {getActiveCompany().svgLogo}
+                        {orderCompany.svgLogo}
                       </div>
-                      <h3 className="font-black text-sm tracking-tight uppercase">{getActiveCompany().name}</h3>
-                      <p className="text-[10px] text-gray-500 leading-tight">
-                        {getActiveCompany().branch}<br />
-                        Hotline: {getActiveCompany().phone}<br />
-                        {getActiveCompany().email}
-                      </p>
+                      <h3 className="font-black text-sm tracking-tight uppercase">{orderCompany.name}</h3>
+                      {orderCompany.configuredOrDemo ? (
+                        <p className="text-[10px] text-gray-500 leading-tight">
+                          {orderCompany.branch && <>{orderCompany.branch}<br /></>}
+                          {orderCompany.phone && <>Hotline: {orderCompany.phone}<br /></>}
+                          {orderCompany.email && <>{orderCompany.email}<br /></>}
+                          {orderCompany.tinNumber && <>TIN: {orderCompany.tinNumber}</>}
+                        </p>
+                      ) : (
+                        <p className="text-[10px] text-amber-700 font-bold leading-tight">
+                          {translate('Please ask Company Admin to setup receipt details')}
+                        </p>
+                      )}
                     </div>
 
                     {/* Document Meta fields */}
@@ -1262,13 +1782,15 @@ export default function Receipts({
                         <span className="font-bold">{selectedReceipt.order.date}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-gray-500">{translate('Company') || 'COMPANY'}:</span>
-                        <span className="font-bold">{companyName || 'Tradecore Unified'}</span>
-                      </div>
-                      <div className="flex justify-between">
                         <span className="text-gray-500">{translate('Store Location') || 'STORE'}:</span>
                         <span className="font-bold">{getStoreDetails(selectedReceipt.order.storeId).name}</span>
                       </div>
+                      {orderContacts.branchName && (
+                        <div className="flex justify-between">
+                          <span className="text-gray-500">{translate('Branch') || 'BRANCH'}:</span>
+                          <span className="font-bold">{orderContacts.branchName}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span className="text-gray-500">{translate('Cashier / Staff Name') || 'CASHIER'}:</span>
                         <span className="font-bold">{currentUser?.username || 'admin'}</span>
@@ -1413,11 +1935,20 @@ export default function Receipts({
                       <span className="text-[9px] tracking-[3px] font-mono text-gray-500 uppercase">{docId}</span>
                     </div>
 
+                    {/* Customer Assistance Contacts (Store & Branch only; Company hotline is in top header) */}
+                    {(orderContacts.storePhone || orderContacts.branchPhone) && (
+                      <div className="py-2.5 border-t border-dashed border-gray-300 text-center text-[10px] text-gray-700 space-y-0.5 leading-tight">
+                        <div className="font-black uppercase tracking-wider text-gray-800">{translate('Customer Assistance') || 'CUSTOMER ASSISTANCE'}</div>
+                        {orderContacts.storePhone && <div>{translate('Store Tel') || 'Store'}: <span className="font-bold">{orderContacts.storePhone}</span></div>}
+                        {orderContacts.branchPhone && <div>{translate('Branch Tel') || 'Branch'}: <span className="font-bold">{orderContacts.branchPhone}</span></div>}
+                      </div>
+                    )}
+
                     {/* Thank You Note */}
                     <div className="pt-3 border-t border-dashed border-gray-300 text-center text-[10px] text-gray-400 space-y-0.5 font-bold uppercase leading-tight">
                       <div>ASANTE KWA BIASHARA YAKO!</div>
                       <div>THANK YOU FOR SHOPPING!</div>
-                      <div className="text-[8px] tracking-normal font-medium text-gray-400/80 mt-1">SINGIDA TRADECORE ERP SECURED</div>
+                      <div className="text-[8px] tracking-normal font-medium text-gray-400/80 mt-1">TRADECORE ERP SECURED</div>
                     </div>
                   </div>
                 )}

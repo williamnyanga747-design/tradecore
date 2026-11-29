@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Customer, StockItem, SalesOrder, Store, Settings, SOItem, PosShift, Expense } from '../types';
-import { X, Search, Plus, Minus, Trash2, ShoppingBag, ShoppingCart, AlertTriangle, CheckCircle, Info, Printer, TrendingUp, Calculator, Lock, Share2, Mail, Check, Clock, Layers, ArrowDownRight, DollarSign, Receipt, Barcode, Tag, Download } from 'lucide-react';
+import { Customer, StockItem, SalesOrder, Store, Settings, SOItem, PosShift, Expense, Company, Branch, OrderPayment, CustomerReceivable, DebtRepaymentMethod, User as AppUser, CashDropEntry } from '../types';
+import { X, Search, Plus, Minus, Trash2, ShoppingBag, ShoppingCart, AlertTriangle, CheckCircle, Info, Printer, TrendingUp, Calculator, Lock, Share2, Mail, Check, Clock, Layers, ArrowDownRight, DollarSign, Receipt, Barcode, Tag, Download, ShieldCheck, Vault } from 'lucide-react';
 import { formatMoney } from '../utils/format';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { handlePrintWithFallback } from '../utils/printHelper';
@@ -13,6 +13,25 @@ import { enqueueOfflineSale } from '../utils/offlinePersistence';
 import { SmartMessagingModal } from './SmartMessagingModal';
 import { sameId } from '../utils/idUtils';
 import { encodeCode128B, generateBarcodeSvgString, CustomerPriceTier } from '../utils/barcodeUtils';
+import { resolveOrderCompanyDetails, resolveReceiptHierarchyContacts } from '../utils/companyReceiptHelper';
+import { round2 } from '../utils/receivablesHelper';
+import { upsertOrderPayment, upsertCustomerReceivable } from '../utils/entityPersistence';
+import { isProductRegisteredInStore } from '../utils/storeProductHelper';
+import ManagerPinModal from './ManagerPinModal';
+import {
+  normalizeRole,
+  canViewCostAndProfit,
+  canBypassCreditLimit,
+  getMaxDiscountPercentWithoutPin,
+  isManagerialRole,
+  isCompanyAdminRole
+} from '../utils/rbacHelper';
+import {
+  calculateBulkTierPrice,
+  evaluateWholesaleCreditBlock,
+  calculateShiftReconciliation
+} from '../utils/operationsHelper';
+import { dispatchPushEventToServer, evaluateAndDispatchStockAlerts } from '../utils/webPushClient';
 
 interface POSModalProps {
   isOpen: boolean;
@@ -22,6 +41,11 @@ interface POSModalProps {
   salesOrders: SalesOrder[];
   currentStoreId: string | number | null;
   stores: Store[];
+  companies?: Company[];
+  branches?: Branch[];
+  orderPayments?: OrderPayment[];
+  customerReceivables?: CustomerReceivable[];
+  users?: AppUser[];
   saveAllData: (updatedFields: Partial<{
     salesOrders: SalesOrder[];
     stockItems: StockItem[];
@@ -30,6 +54,8 @@ interface POSModalProps {
     posShifts: PosShift[];
     expenses: Expense[];
     settings: Settings;
+    orderPayments: OrderPayment[];
+    customerReceivables: CustomerReceivable[];
   }>) => void;
   logAction: (action: string, details: string) => void;
   settings: Settings;
@@ -49,6 +75,11 @@ export default function POSModal({
   salesOrders,
   currentStoreId,
   stores,
+  companies = [],
+  branches = [],
+  orderPayments = [],
+  customerReceivables = [],
+  users = [],
   saveAllData,
   logAction,
   settings,
@@ -61,17 +92,30 @@ export default function POSModal({
 }: POSModalProps) {
   const activeCurrency = currency || settings.currency || 'USD';
   const activeExchangeRate = exchangeRate || settings.exchangeRate || 1;
+  const canonicalRole = useMemo(() => normalizeRole(currentUser), [currentUser]);
+  const canViewProfit = useMemo(() => canViewCostAndProfit(currentUser), [currentUser]);
   const activeCustomersForStore = useMemo(() => {
     return customers.filter(c => !c.storeId || sameId(c.storeId, currentStoreId));
   }, [customers, currentStoreId]);
 
-  const [selectedCustomerId, setSelectedCustomerId] = useState<number>(activeCustomersForStore[0]?.id || 1);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number>(() => {
+    if (normalizeRole(currentUser) === 'Wholesaler') {
+      const ws = activeCustomersForStore.find(c => c.type === 'Wholesale');
+      if (ws) return ws.id;
+    }
+    return activeCustomersForStore[0]?.id || 1;
+  });
 
   useEffect(() => {
     if (activeCustomersForStore.length > 0 && !activeCustomersForStore.some(c => c.id === selectedCustomerId)) {
-      setSelectedCustomerId(activeCustomersForStore[0].id);
+      if (canonicalRole === 'Wholesaler') {
+        const ws = activeCustomersForStore.find(c => c.type === 'Wholesale');
+        setSelectedCustomerId((ws || activeCustomersForStore[0]).id);
+      } else {
+        setSelectedCustomerId(activeCustomersForStore[0].id);
+      }
     }
-  }, [activeCustomersForStore, selectedCustomerId]);
+  }, [activeCustomersForStore, selectedCustomerId, canonicalRole]);
 
   const activeStores = useMemo(() => {
     const rawActive = stores.filter(s => !s.isDeleted);
@@ -89,9 +133,11 @@ export default function POSModal({
     }
     prevIsOpenRef.current = isOpen;
   }, [currentStoreId, isOpen]);
-  const [priceType, setPriceType] = useState<'Retail' | 'Wholesale' | 'Preferred'>('Retail');
+  const [priceType, setPriceType] = useState<'Retail' | 'Wholesale' | 'Preferred'>(
+    normalizeRole(currentUser) === 'Wholesaler' ? 'Wholesale' : 'Retail'
+  );
   const [searchQuery, setSearchQuery] = useState('');
-  const [cart, setCart] = useState<{ productId: number; qty: number; price: number; cost: number }[]>([]);
+  const [cart, setCart] = useState<{ productId: number; qty: number; price: number; cost: number; unitType?: 'main' | 'sub' }[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<SalesOrder | null>(null);
   const [activeTab, setActiveTab] = useState<'catalog' | 'cart'>('catalog');
@@ -107,8 +153,8 @@ export default function POSModal({
   const handleOpenBarcodeStudio = (product?: StockItem) => {
     if (product) {
       setBarcodeSelectedProduct(product);
-    } else if (stockItems.length > 0 && !barcodeSelectedProduct) {
-      setBarcodeSelectedProduct(stockItems[0]);
+    } else if (storeCatalogItems.length > 0 && !barcodeSelectedProduct) {
+      setBarcodeSelectedProduct(storeCatalogItems[0]);
     }
     if (selectedCustomer?.type) {
       setBarcodePriceTier(selectedCustomer.type as CustomerPriceTier);
@@ -136,20 +182,44 @@ export default function POSModal({
     }
   };
 
-  // Negative Stock and Held Carts features
+  // Negative Stock, Supervisor PIN Overrides, and Scoped Held Carts features
   const [allowNegativeStock, setAllowNegativeStock] = useState<boolean>(false);
-  const [suspendedCarts, setSuspendedCarts] = useState<{ id: number; customerId: number; cart: any[]; priceType: 'Retail' | 'Wholesale' | 'Preferred'; timestamp: string; note: string }[]>(() => {
-    try {
-      const saved = localStorage.getItem('pos_suspended_carts');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  const [creditOverrideApprovedBy, setCreditOverrideApprovedBy] = useState<string | null>(null);
+  const [discountOverrideApprovedBy, setDiscountOverrideApprovedBy] = useState<string | null>(null);
+  const [pinModalState, setPinModalState] = useState<{
+    isOpen: boolean;
+    title: string;
+    reason: string;
+    capability: 'discount' | 'credit' | 'return' | 'negative_stock' | 'void';
+    onAuthorized: (approver: { approverName: string; approverRole: string }) => void;
+  } | null>(null);
+
+  const selectedStoreObj = useMemo(() => stores.find(s => sameId(s.id, selectedStoreId)), [stores, selectedStoreId]);
+  const effectiveStoreCompanyId = useMemo(
+    () => (selectedStoreObj as any)?.companyId ?? currentUser?.company_id ?? currentUser?.companyId ?? 'default',
+    [selectedStoreObj, currentUser]
+  );
+  const suspendedCartKey = useMemo(
+    () => `pos_suspended_carts_${effectiveStoreCompanyId}_${selectedStoreId ?? 'all'}_${currentUser?.id ?? 'anon'}`,
+    [effectiveStoreCompanyId, selectedStoreId, currentUser]
+  );
+
+  const [suspendedCarts, setSuspendedCarts] = useState<{ id: number; customerId: number; cart: any[]; priceType: 'Retail' | 'Wholesale' | 'Preferred'; timestamp: string; note: string }[]>([]);
 
   useEffect(() => {
-    localStorage.setItem('pos_suspended_carts', JSON.stringify(suspendedCarts));
-  }, [suspendedCarts]);
+    try {
+      const saved = localStorage.getItem(suspendedCartKey);
+      setSuspendedCarts(saved ? JSON.parse(saved) : []);
+    } catch {
+      setSuspendedCarts([]);
+    }
+  }, [suspendedCartKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(suspendedCartKey, JSON.stringify(suspendedCarts));
+    } catch {}
+  }, [suspendedCartKey, suspendedCarts]);
 
   // Checkout & Payment states
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank' | 'Mobile Money' | 'Split'>('Cash');
@@ -157,6 +227,8 @@ export default function POSModal({
   const [cashAmount, setCashAmount] = useState<number>(0);
   const [bankAmount, setBankAmount] = useState<number>(0);
   const [mobileAmount, setMobileAmount] = useState<number>(0);
+  const [paymentReference, setPaymentReference] = useState<string>('');
+  const [paymentDueDate, setPaymentDueDate] = useState<string>(() => new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]);
   const [orderDiscountType, setOrderDiscountType] = useState<'Flat' | 'Percentage'>('Flat');
   const [orderDiscountValue, setOrderDiscountValue] = useState<number>(0);
   const [orderNote, setOrderNote] = useState<string>('');
@@ -187,7 +259,18 @@ export default function POSModal({
     }
     const cust = customers.find(c => c.id === completedOrder?.customerId);
     const storeObj = stores.find(s => sameId(s.id, completedOrder?.storeId));
-    const companyName = storeObj?.name || 'Store';
+    const hierarchyContacts = resolveReceiptHierarchyContacts({
+      order: completedOrder,
+      companyId: completedOrder?.companyId ?? currentUser?.companyId,
+      companies,
+      branches,
+      stores,
+      settings
+    });
+    const resolvedPosCompany = hierarchyContacts.company;
+    const companyName = (resolvedPosCompany.isConfigured || resolvedPosCompany.isDemo)
+      ? resolvedPosCompany.name
+      : (storeObj?.name || 'Store');
     const totalDisplay = formatMoney(completedOrder?.total || 0, activeCurrency, activeExchangeRate);
 
     let itemsText = '';
@@ -198,7 +281,15 @@ export default function POSModal({
       itemsText += `${index + 1}. ${prodName} x ${item.qty} @ ${itemPrice}\n`;
     });
 
+    const assistanceLines = [
+      hierarchyContacts.storePhone ? `Store (${hierarchyContacts.storeName || 'Store'}): ${hierarchyContacts.storePhone}` : '',
+      hierarchyContacts.branchPhone ? `Branch (${hierarchyContacts.branchName || 'Branch'}): ${hierarchyContacts.branchPhone}` : ''
+    ].filter(Boolean);
+
     const textReceipt = `*RECEIPT / RISITI - ${companyName}*\n` +
+      (hierarchyContacts.companyPhone ? `*Tel:* ${hierarchyContacts.companyPhone}\n` : '') +
+      (hierarchyContacts.storeName ? `*Store:* ${hierarchyContacts.storeName}\n` : '') +
+      (hierarchyContacts.branchName ? `*Branch:* ${hierarchyContacts.branchName}\n` : '') +
       `-------------------------------------\n` +
       `*Order No:* ${completedOrder?.soNumber}\n` +
       `*Date / Tarehe:* ${completedOrder?.date}\n` +
@@ -207,6 +298,7 @@ export default function POSModal({
       `*Items / Bidhaa:*\n${itemsText}` +
       `-------------------------------------\n` +
       `*TOTAL / JUMLA:* *${totalDisplay}*\n\n` +
+      (assistanceLines.length > 0 ? `*Customer Assistance / Msaada:*\n${assistanceLines.join('\n')}\n\n` : '') +
       `Thank you for shopping with us!\nAsanteni kwa kufanya biashara nasi! 🙏✨`;
 
     // Try opening whatsapp
@@ -239,13 +331,16 @@ export default function POSModal({
     }
   };
 
-  // Drawer / Shift ledger states
+  // Drawer / Shift ledger states + Safe Cash Drops
   const [showProfitBreakdownModal, setShowProfitBreakdownModal] = useState(false);
   const [openingFloatStr, setOpeningFloatStr] = useState('100');
   const [openingNotes, setOpeningNotes] = useState('');
   const [closingCashActualStr, setClosingCashActualStr] = useState('');
   const [closingNotes, setClosingNotes] = useState('');
   const [showClosingModal, setShowClosingModal] = useState(false);
+  const [showCashDropModal, setShowCashDropModal] = useState(false);
+  const [cashDropAmountStr, setCashDropAmountStr] = useState('');
+  const [cashDropReason, setCashDropReason] = useState('Safe Drop to Vault / Bank');
   const [reconciledShiftSummary, setReconciledShiftSummary] = useState<any | null>(null);
 
   // Physical Denomination Count States
@@ -340,14 +435,12 @@ export default function POSModal({
   };
 
   const isAdminUser = useMemo(() => {
-    return !!(currentUser && ['Super Admin', 'Admin', 'Store Admin', 'Branch Administrator'].includes(currentUser.role));
+    return isManagerialRole(currentUser);
   }, [currentUser]);
 
-  // Strict Company Administrator check: Only Company Admin (Super Admin / Admin / ROOT_MANDATE) can Close Cash Drawer & Reconcile
+  // Company Admin / Super Admin role check (for manager-level shift reconciliation previews)
   const isCompanyAdmin = useMemo(() => {
-    if (!currentUser) return false;
-    const r = String(currentUser.role || '').trim().toLowerCase();
-    return r === 'admin' || r === 'super admin' || r === 'superadmin' || r === 'root_mandate';
+    return isCompanyAdminRole(currentUser);
   }, [currentUser]);
 
   const activeShift = useMemo(() => {
@@ -355,6 +448,19 @@ export default function POSModal({
       s => s.status === 'Open' && sameId(s.storeId, selectedStoreId)
     );
   }, [posShifts, selectedStoreId]);
+
+  const isBlindCloseShift = useMemo(() => {
+    return (settings?.blindShiftCloseEnabled !== false) && !isCompanyAdmin;
+  }, [settings?.blindShiftCloseEnabled, isCompanyAdmin]);
+
+  const canCloseActiveShift = useMemo(() => {
+    if (!activeShift || !currentUser) return false;
+    return isManagerialRole(currentUser) || sameId(activeShift.userId, currentUser.id);
+  }, [activeShift, currentUser]);
+
+  const activeShiftCashDropsTotal = useMemo(() => {
+    return round2(((activeShift?.cashDrops) || []).reduce((sum, d) => sum + (Number(d.amount) || 0), 0));
+  }, [activeShift]);
 
   // Auto-linked expenses for this active shift:
   // Dynamically aggregates all expenses linked directly by posShiftId,
@@ -392,15 +498,22 @@ export default function POSModal({
     onConfirm: () => {}
   });
 
+  // Strictly filter catalog to products registered in the active POS store
+  const storeCatalogItems = useMemo(() => {
+    const active = stockItems.filter(item => !item.isDeleted);
+    if (!selectedStoreId) return active;
+    return active.filter(item => isProductRegisteredInStore(item, selectedStoreId));
+  }, [stockItems, selectedStoreId]);
+
   // Filter products by search query
   const filteredProducts = useMemo(() => {
-    return stockItems.filter(item => {
+    return storeCatalogItems.filter(item => {
       const nameMatch = safeLower(item.name).includes(searchQuery.toLowerCase());
       const codeMatch = safeLower(item.code).includes(searchQuery.toLowerCase());
       const categoryMatch = (item.category || 'Uncategorized').toLowerCase().includes(searchQuery.toLowerCase());
       return nameMatch || codeMatch || categoryMatch;
     });
-  }, [stockItems, searchQuery]);
+  }, [storeCatalogItems, searchQuery]);
 
   // Scalable catalog pagination (caps rendered DOM elements to 48 for 60fps performance)
   const [catalogPage, setCatalogPage] = useState<number>(1);
@@ -428,26 +541,21 @@ export default function POSModal({
     }
   }, [selectedCustomerId, selectedCustomer]);
 
-  // Helper to get active product price
-  const getProductPrice = (item: StockItem, unitType: 'main' | 'sub' = 'main', activePriceType?: 'Retail' | 'Wholesale' | 'Preferred') => {
+  // Helper to get active product price (including Wholesale Bulk Tiers & Store-Specific pricing)
+  const getProductPrice = (
+    item: StockItem,
+    unitType: 'main' | 'sub' = 'main',
+    activePriceType?: 'Retail' | 'Wholesale' | 'Preferred',
+    qty: number = 1
+  ) => {
     const currentPriceType = activePriceType || priceType;
-    if (unitType === 'sub') {
-      let price = 0;
-      if (currentPriceType === 'Wholesale') price = item.subUnitWholesalePrice ?? item.subUnitRetailPrice ?? 0;
-      else if (currentPriceType === 'Preferred') price = item.subUnitPartnerPrice ?? item.subUnitRetailPrice ?? 0;
-      else price = item.subUnitRetailPrice ?? 0;
-
-      // If price is 0, calculate it proportionally from the wholesale package price
-      if (price <= 0) {
-        const parentPrice = currentPriceType === 'Wholesale' ? item.wholesalePrice : (currentPriceType === 'Preferred' ? (item.partnerPrice ?? item.retailPrice) : item.retailPrice);
-        const conversion = item.subUnitConversion || 1;
-        price = parentPrice / conversion;
-      }
-      return price;
-    }
-    if (currentPriceType === 'Wholesale') return item.wholesalePrice;
-    if (currentPriceType === 'Preferred') return item.partnerPrice ?? item.retailPrice;
-    return item.retailPrice;
+    return calculateBulkTierPrice({
+      item,
+      qty,
+      priceType: currentPriceType,
+      unitType,
+      storeId: selectedStoreId
+    });
   };
 
   // Helper to check stock in current store
@@ -499,22 +607,21 @@ export default function POSModal({
     }
 
     const existingCartIndex = cart.findIndex(c => c.productId === item.id && (c.unitType || 'main') === 'main');
-    const targetPrice = getProductPrice(item, 'main');
-
     const itemConversion = item.subUnitConversion || 1;
+
     if (existingCartIndex > -1) {
       const currentQtyInCart = cart[existingCartIndex].qty;
+      const nextQty = currentQtyInCart + 1;
       const otherBaseUnits = getProductTotalInCartInBaseUnits(item.id, 'main');
-      const totalRequiredBaseUnits = otherBaseUnits + (currentQtyInCart + 1) * itemConversion;
+      const totalRequiredBaseUnits = otherBaseUnits + nextQty * itemConversion;
       if (totalRequiredBaseUnits > availableStock && !allowNegativeStock) {
         const availableInUnit = (availableStock - otherBaseUnits) / itemConversion;
-        setErrorMsg(`${t('Requested')} ${currentQtyInCart + 1} ${item.unit || 'unit'} ${t('exceeds available stock of')} ${parseFloat(availableInUnit.toFixed(4))} ${item.unit || 'unit'}.`);
+        setErrorMsg(`${t('Requested')} ${nextQty} ${item.unit || 'unit'} ${t('exceeds available stock of')} ${parseFloat(availableInUnit.toFixed(4))} ${item.unit || 'unit'}.`);
         return;
       }
       const updatedCart = [...cart];
-      updatedCart[existingCartIndex].qty += 1;
-      // Keep price updated just in case pricing mode changed
-      updatedCart[existingCartIndex].price = targetPrice;
+      updatedCart[existingCartIndex].qty = nextQty;
+      updatedCart[existingCartIndex].price = getProductPrice(item, 'main', undefined, nextQty);
       setCart(updatedCart);
     } else {
       const otherBaseUnits = getProductTotalInCartInBaseUnits(item.id);
@@ -529,7 +636,7 @@ export default function POSModal({
         {
           productId: item.id,
           qty: 1,
-          price: targetPrice,
+          price: getProductPrice(item, 'main', undefined, 1),
           cost: item.purchasePrice,
           unitType: 'main'
         }
@@ -542,7 +649,7 @@ export default function POSModal({
     if (!item) return;
     setCart(cart.map(c => {
       if (c.productId === productId) {
-        const nextPrice = getProductPrice(item, unitType);
+        const nextPrice = getProductPrice(item, unitType, undefined, c.qty);
         const nextCost = unitType === 'sub' ? item.purchasePrice / (item.subUnitConversion || 1) : item.purchasePrice;
         return {
           ...c,
@@ -555,7 +662,7 @@ export default function POSModal({
     }));
   };
 
-  // Update Cart Qty
+  // Update Cart Qty (also re-evaluates Bulk Wholesale Tiers dynamically)
   const handleUpdateQty = (productId: number, unitType: 'main' | 'sub', newQty: number) => {
     setErrorMsg(null);
     const item = stockItems.find(p => p.id === productId);
@@ -580,7 +687,11 @@ export default function POSModal({
 
     setCart(cart.map(c => {
       if (c.productId === productId && (c.unitType || 'main') === unitType) {
-        return { ...c, qty: newQty };
+        return {
+          ...c,
+          qty: newQty,
+          price: getProductPrice(item, unitType, undefined, newQty)
+        };
       }
       return c;
     }));
@@ -597,7 +708,7 @@ export default function POSModal({
     setCart(cart.map(c => {
       const item = stockItems.find(p => p.id === c.productId);
       if (item) {
-        const price = getProductPrice(item, c.unitType || 'main', newMode);
+        const price = getProductPrice(item, c.unitType || 'main', newMode, c.qty);
         return {
           ...c,
           price
@@ -668,13 +779,45 @@ export default function POSModal({
     toast.success(t('Cart has been put on Hold (Suspended)'));
   };
 
-  // Check customer credit limit validation
-  const isCreditExceeded = useMemo(() => {
-    if (!selectedCustomer || priceType !== 'Wholesale') return false;
-    const currentBalance = selectedCustomer.balance || 0;
-    const newTotal = totals.total;
-    return (currentBalance + newTotal) > (selectedCustomer.creditLimit || 0);
-  }, [selectedCustomer, priceType, totals.total]);
+  // Live Split / Partial / Credit calculation shared by Checkout UI & Submit
+  const livePaymentBreakdown = useMemo(() => {
+    const orderTotal = round2(Math.max(0, totals.total || 0));
+    let rawPaid = 0;
+    if (paymentStatus === 'Credit') {
+      rawPaid = 0;
+    } else if (paymentMethod === 'Split') {
+      rawPaid = round2(Math.max(0, Number(cashAmount) || 0) + Math.max(0, Number(bankAmount) || 0) + Math.max(0, Number(mobileAmount) || 0));
+    } else if (paymentStatus === 'Partial') {
+      rawPaid = round2(
+        Math.max(0, paymentMethod === 'Cash' ? (Number(cashAmount) || 0) : paymentMethod === 'Bank' ? (Number(bankAmount) || 0) : (Number(mobileAmount) || 0))
+      );
+    } else {
+      rawPaid = orderTotal;
+    }
+    const overpaid = rawPaid > orderTotal + 0.01;
+    const paidNow = round2(Math.min(orderTotal, rawPaid));
+    const balanceDue = round2(Math.max(0, orderTotal - paidNow));
+    const derivedStatus: 'Paid' | 'Partially Paid' | 'Credit' =
+      balanceDue <= 0.005 ? 'Paid' : (paidNow > 0.005 ? 'Partially Paid' : 'Credit');
+    return { orderTotal, rawPaid, paidNow, balanceDue, derivedStatus, overpaid };
+  }, [totals.total, paymentMethod, paymentStatus, cashAmount, bankAmount, mobileAmount]);
+
+  // Hard Wholesale/Credit Limit + Overdue Invoice Blocking evaluation
+  const creditEval = useMemo(() => {
+    return evaluateWholesaleCreditBlock({
+      customer: selectedCustomer,
+      newCreditAmount: livePaymentBreakdown.balanceDue,
+      salesOrders,
+      customerReceivables,
+      companyId: effectiveStoreCompanyId
+    });
+  }, [selectedCustomer, livePaymentBreakdown.balanceDue, salesOrders, customerReceivables, effectiveStoreCompanyId]);
+
+  const isCreditExceeded = creditEval.blocked;
+
+  useEffect(() => {
+    setCreditOverrideApprovedBy(null);
+  }, [selectedCustomerId]);
 
   // Active shift sales metrics & statistics for empty cart panel and audit
   const shiftOrders = useMemo(() => {
@@ -708,10 +851,10 @@ export default function POSModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, cart, activeShift, allowNegativeStock, stockItems, selectedStoreId, salesOrders, paymentMethod, paymentStatus, cashAmount, bankAmount, mobileAmount, totals, priceType, selectedCustomerId]);
+  }, [isOpen, cart, activeShift, allowNegativeStock, stockItems, selectedStoreId, salesOrders, paymentMethod, paymentStatus, cashAmount, bankAmount, mobileAmount, paymentReference, paymentDueDate, totals, priceType, selectedCustomerId, creditEval, creditOverrideApprovedBy, discountOverrideApprovedBy]);
 
-  // Submit checkout order
-  const handleCheckout = () => {
+  // Submit checkout order with Discount PIN + Credit Limit Hard Block / Supervisor PIN checks
+  const handleCheckout = (overrides?: { discountApprover?: string; creditApprover?: string }) => {
     if (cart.length === 0) {
       setErrorMsg(t('Please add at least one product to check out'));
       return;
@@ -719,6 +862,55 @@ export default function POSModal({
 
     if (!activeShift) {
       setErrorMsg(t('Please open register drawer session before checkout'));
+      return;
+    }
+
+    if (livePaymentBreakdown.overpaid) {
+      setErrorMsg(t('Paid amount cannot exceed order total'));
+      return;
+    }
+
+    // 1. Discount Threshold PIN Enforcement
+    const effectiveDiscountPct = totals.gross > 0 ? (totals.discount / totals.gross) * 100 : 0;
+    const maxDiscPct = getMaxDiscountPercentWithoutPin(currentUser);
+    const resolvedDiscountApprover = overrides?.discountApprover ?? discountOverrideApprovedBy;
+    if (effectiveDiscountPct > maxDiscPct + 0.01 && !resolvedDiscountApprover) {
+      setPinModalState({
+        isOpen: true,
+        title: t('Discount Override Approval'),
+        reason: `${t('Applied discount')} (${effectiveDiscountPct.toFixed(1)}%) ${t('exceeds your role limit')} (${maxDiscPct}%). ${t('Enter Supervisor PIN to approve.')}`,
+        capability: 'discount',
+        onAuthorized: (approver) => {
+          setDiscountOverrideApprovedBy(approver.approverName);
+          setPinModalState(null);
+          logAction('Supervisor Discount Override', `Supervisor ${approver.approverName} approved ${effectiveDiscountPct.toFixed(1)}% POS discount`);
+          handleCheckout({
+            discountApprover: approver.approverName,
+            creditApprover: overrides?.creditApprover ?? creditOverrideApprovedBy ?? undefined
+          });
+        }
+      });
+      return;
+    }
+
+    // 2. Credit Limit & Overdue Invoice Hard Block + PIN Override
+    const resolvedCreditApprover = overrides?.creditApprover ?? creditOverrideApprovedBy;
+    if (creditEval.blocked && !canBypassCreditLimit(currentUser) && !resolvedCreditApprover) {
+      setPinModalState({
+        isOpen: true,
+        title: t('Credit Limit / Overdue Override'),
+        reason: creditEval.reason || t('Customer credit limit or overdue threshold blocked this sale. Supervisor PIN required.'),
+        capability: 'credit',
+        onAuthorized: (approver) => {
+          setCreditOverrideApprovedBy(approver.approverName);
+          setPinModalState(null);
+          logAction('Supervisor Credit Override', `Supervisor ${approver.approverName} approved credit override for ${selectedCustomer?.name || 'Customer'}`);
+          handleCheckout({
+            discountApprover: resolvedDiscountApprover ?? undefined,
+            creditApprover: approver.approverName
+          });
+        }
+      });
       return;
     }
 
@@ -739,41 +931,32 @@ export default function POSModal({
       }
     }
 
-    const maxId = salesOrders.length > 0 ? Math.max(...salesOrders.map(s => s.id)) : 0;
-    
+    const maxId = salesOrders.length > 0 ? Math.max(...salesOrders.map(s => Number(s.id) || 0)) : 0;
+    const { paidNow, balanceDue: creditOutstanding, derivedStatus } = livePaymentBreakdown;
+
     // Determine actual cash portion received to track in register shift drawer
     let cashPaidPortion = 0;
-    if (paymentMethod === 'Cash' && paymentStatus === 'Paid') {
-      cashPaidPortion = totals.total;
-    } else if (paymentMethod === 'Split') {
-      cashPaidPortion = cashAmount;
-    } else if (paymentMethod === 'Cash' && paymentStatus === 'Partial') {
-      cashPaidPortion = cashAmount || (totals.total * 0.5); // Fallback to half if not specified
-    }
-
-    // Outstanding credit portion to add to customer balance
-    let creditOutstanding = 0;
-    if (paymentStatus === 'Credit') {
-      creditOutstanding = totals.total;
-    } else if (paymentStatus === 'Partial') {
-      const totalPaid = paymentMethod === 'Split'
-        ? (cashAmount + bankAmount + mobileAmount)
-        : (paymentMethod === 'Cash' ? cashAmount : (paymentMethod === 'Bank' ? bankAmount : mobileAmount));
-      creditOutstanding = Math.max(0, totals.total - totalPaid);
-    } else if (priceType === 'Wholesale' && paymentStatus === 'Credit') {
-      creditOutstanding = totals.total;
+    if (paymentStatus !== 'Credit') {
+      if (paymentMethod === 'Cash') cashPaidPortion = paidNow;
+      else if (paymentMethod === 'Split') cashPaidPortion = round2(Math.min(paidNow, Math.max(0, Number(cashAmount) || 0)));
     }
 
     const storeObj = stores.find(s => sameId(s.id, selectedStoreId));
     const effectiveCompanyId = (storeObj as any)?.companyId ?? currentUser?.company_id ?? currentUser?.companyId ?? 1;
+    const effectiveBranchId = storeObj?.branchId ?? null;
+    const todayIso = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
+    const trimmedRef = paymentReference.trim();
 
     const newSO: SalesOrder = {
       id: maxId + 1,
       soNumber: `SO-2024-${String(5004 + maxId).padStart(4, '0')}`,
       customerId: selectedCustomerId,
       storeId: selectedStoreId as number,
+      branchId: effectiveBranchId,
       companyId: effectiveCompanyId,
-      date: new Date().toISOString().split('T')[0],
+      date: todayIso,
+      dueDate: creditOutstanding > 0.005 ? paymentDueDate : undefined,
       priceType: priceType,
       items: cart.map(c => {
         const item = stockItems.find(p => p.id === c.productId);
@@ -787,12 +970,71 @@ export default function POSModal({
         };
       }),
       total: totals.total,
+      amountPaid: paidNow,
+      balanceDue: creditOutstanding,
       profit: totals.profit,
       status: 'Completed',
       paymentMethod: paymentMethod,
-      paymentStatus: paymentStatus,
-      paymentSplit: paymentMethod === 'Split' ? { cash: cashAmount, bank: bankAmount, mobile: mobileAmount } : undefined
+      paymentStatus: derivedStatus,
+      paymentReference: trimmedRef || undefined,
+      paymentSplit: paymentMethod === 'Split' ? { cash: Math.max(0, Number(cashAmount) || 0), bank: Math.max(0, Number(bankAmount) || 0), mobile: Math.max(0, Number(mobileAmount) || 0) } : undefined,
+      overrideApprovedBy: (resolvedDiscountApprover || resolvedCreditApprover) || undefined,
+      overrideReason: creditEval.blocked && resolvedCreditApprover ? creditEval.reason : undefined
     };
+
+    // Create normalized OrderPayment ledger records for initial/split payment legs
+    const createdPayments: OrderPayment[] = [];
+    const operatorName = currentUser?.name || currentUser?.username || 'Cashier';
+    const operatorId = currentUser?.id ?? null;
+
+    if (paymentMethod === 'Split') {
+      const splitLegs: Array<{ amount: number; method: DebtRepaymentMethod }> = [
+        { amount: round2(Math.max(0, Number(cashAmount) || 0)), method: 'Cash' },
+        { amount: round2(Math.max(0, Number(bankAmount) || 0)), method: 'Bank' },
+        { amount: round2(Math.max(0, Number(mobileAmount) || 0)), method: 'M-Pesa' }
+      ];
+      splitLegs.forEach((leg, idx) => {
+        if (leg.amount > 0.005) {
+          createdPayments.push({
+            id: `pay_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            orderId: newSO.id,
+            soNumber: newSO.soNumber,
+            customerId: selectedCustomerId,
+            companyId: effectiveCompanyId,
+            branchId: effectiveBranchId,
+            storeId: selectedStoreId as number,
+            amount: leg.amount,
+            method: leg.method,
+            reference: trimmedRef || undefined,
+            paymentType: 'split',
+            paymentDate: todayIso,
+            receivedBy: operatorName,
+            receivedById: operatorId,
+            createdAt: nowIso
+          });
+        }
+      });
+    } else if (paidNow > 0.005) {
+      const normalizedMethod: DebtRepaymentMethod =
+        paymentMethod === 'Mobile Money' ? 'M-Pesa' : (paymentMethod === 'Bank' ? 'Bank' : 'Cash');
+      createdPayments.push({
+        id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        orderId: newSO.id,
+        soNumber: newSO.soNumber,
+        customerId: selectedCustomerId,
+        companyId: effectiveCompanyId,
+        branchId: effectiveBranchId,
+        storeId: selectedStoreId as number,
+        amount: paidNow,
+        method: normalizedMethod,
+        reference: trimmedRef || undefined,
+        paymentType: 'initial',
+        paymentDate: todayIso,
+        receivedBy: operatorName,
+        receivedById: operatorId,
+        createdAt: nowIso
+      });
+    }
 
     // Subtract stock quantities and deduct from FIFO batches
     const updatedStockItems = stockItems.map(p => {
@@ -817,16 +1059,56 @@ export default function POSModal({
       return p;
     });
 
-    // Update customer outstanding balance
+    // Update customer outstanding balance and preserve company/store ownership
+    let updatedCustomerBalance = 0;
     const updatedCustomers = customers.map(c => {
-      if (c.id === selectedCustomerId) {
+      if (sameId(c.id, selectedCustomerId)) {
+        updatedCustomerBalance = round2(Math.max(0, (Number(c.balance) || 0) + creditOutstanding));
         return {
           ...c,
-          balance: (c.balance || 0) + creditOutstanding
+          companyId: c.companyId ?? effectiveCompanyId,
+          branchId: c.branchId ?? effectiveBranchId,
+          storeId: c.storeId ?? (selectedStoreId as number),
+          balance: updatedCustomerBalance
         };
       }
       return c;
     });
+
+    // Upsert CustomerReceivable summary when this order adds debt or customer already carries receivables
+    const nextReceivables = [...(customerReceivables || [])];
+    let upsertedReceivable: CustomerReceivable | null = null;
+    if (creditOutstanding > 0.005 || nextReceivables.some(r => sameId(r.customerId, selectedCustomerId) && sameId(r.companyId, effectiveCompanyId))) {
+      const idx = nextReceivables.findIndex(r => sameId(r.customerId, selectedCustomerId) && sameId(r.companyId, effectiveCompanyId));
+      const prevRec = idx >= 0 ? nextReceivables[idx] : null;
+      const nextTotalDebt = round2((prevRec?.totalDebt || 0) + (creditOutstanding > 0.005 ? totals.total : 0));
+      const nextPaidAmt = round2((prevRec?.paidAmount || 0) + (creditOutstanding > 0.005 ? paidNow : 0));
+      const dueDt = prevRec?.earliestDueDate && newSO.dueDate
+        ? (prevRec.earliestDueDate < newSO.dueDate ? prevRec.earliestDueDate : newSO.dueDate)
+        : (newSO.dueDate || prevRec?.earliestDueDate || prevRec?.dueDate || null);
+      const isOverdueFlag = Boolean(prevRec?.isOverdue ?? prevRec?.overdue ?? false);
+      upsertedReceivable = {
+        id: prevRec?.id || `cr_${effectiveCompanyId}_${selectedCustomerId}`,
+        companyId: effectiveCompanyId,
+        branchId: effectiveBranchId,
+        storeId: selectedStoreId as number,
+        customerId: selectedCustomerId,
+        customerName: selectedCustomer?.name || 'Customer',
+        totalDebt: Math.max(updatedCustomerBalance, nextTotalDebt),
+        paidAmount: nextPaidAmt,
+        remainingBalance: updatedCustomerBalance,
+        dueDate: dueDt,
+        earliestDueDate: dueDt,
+        overdue: isOverdueFlag,
+        isOverdue: isOverdueFlag,
+        orderCount: (prevRec?.orderCount || 0) + (creditOutstanding > 0.005 ? 1 : 0),
+        status: updatedCustomerBalance <= 0.005 ? 'Paid' : (paidNow > 0.005 ? 'Partially Paid' : 'Pending'),
+        lastPaymentAt: paidNow > 0 ? nowIso : (prevRec?.lastPaymentAt || null),
+        updatedAt: nowIso
+      };
+      if (idx >= 0) nextReceivables[idx] = upsertedReceivable;
+      else nextReceivables.unshift(upsertedReceivable);
+    }
 
     // Update POS active shift statistics
     const updatedShifts = posShifts.map(s => {
@@ -834,23 +1116,23 @@ export default function POSModal({
         return {
           ...s,
           salesOrderIds: [...(s.salesOrderIds || []), newSO.id],
-          expectedCashSales: (s.expectedCashSales || 0) + cashPaidPortion
+          expectedCashSales: round2((s.expectedCashSales || 0) + cashPaidPortion)
         };
       }
       return s;
     });
 
+    const nextOrderPayments = [...createdPayments, ...(orderPayments || [])];
+
     saveAllData({
       salesOrders: [newSO, ...salesOrders],
       stockItems: updatedStockItems,
       customers: updatedCustomers,
-      posShifts: updatedShifts
+      posShifts: updatedShifts,
+      orderPayments: nextOrderPayments,
+      customerReceivables: nextReceivables
     });
 
-    // OFFLINE-FIRST: if this device is disconnected, persist the sale into the durable
-    // IndexedDB sync_queue (unified with categories/products/users/audit mutations) so it
-    // is GUARANTEED to reach php_sync.php on the next `online`/boot drain even if the tab
-    // closes. When online, the normal save_state pipeline covers it (no double-write).
     const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOfflineNow) {
       const companyId = currentUser?.company_id ?? currentUser?.companyId ?? '';
@@ -858,10 +1140,137 @@ export default function POSModal({
         { ...newSO, customerName: selectedCustomer?.name ?? '', storeName: activeStores.find(s => sameId(s.id, selectedStoreId))?.name ?? '' },
         companyId
       );
+    } else {
+      createdPayments.forEach((p) => {
+        upsertOrderPayment({
+          id: String(p.id),
+          order_id: String(p.orderId),
+          so_number: p.soNumber || '',
+          customer_id: String(p.customerId),
+          company_id: String(p.companyId),
+          branch_id: p.branchId != null ? String(p.branchId) : null,
+          store_id: p.storeId != null ? String(p.storeId) : null,
+          amount: p.amount,
+          method: p.method,
+          reference: p.reference,
+          payment_type: p.paymentType,
+          payment_date: p.paymentDate,
+          received_by: p.receivedBy,
+          received_by_id: p.receivedById != null ? String(p.receivedById) : null
+        }, effectiveCompanyId).catch(() => {});
+      });
+      if (upsertedReceivable) {
+        upsertCustomerReceivable({
+          id: upsertedReceivable.id,
+          company_id: String(upsertedReceivable.companyId),
+          branch_id: upsertedReceivable.branchId != null ? String(upsertedReceivable.branchId) : null,
+          store_id: upsertedReceivable.storeId != null ? String(upsertedReceivable.storeId) : null,
+          customer_id: String(upsertedReceivable.customerId),
+          customer_name: upsertedReceivable.customerName || 'Customer',
+          total_debt: upsertedReceivable.totalDebt,
+          paid_amount: upsertedReceivable.paidAmount,
+          remaining_balance: upsertedReceivable.remainingBalance,
+          earliest_due_date: upsertedReceivable.earliestDueDate ?? null,
+          is_overdue: (upsertedReceivable.isOverdue ?? upsertedReceivable.overdue) ? 1 : 0,
+          status: upsertedReceivable.status || 'Pending'
+        }, effectiveCompanyId).catch(() => {});
+      }
     }
 
-    logAction('POS Checkout', `Created checkout invoice: ${newSO.soNumber} for customer ${selectedCustomer?.name || 'Unknown'}`);
+    logAction(
+      'POS Checkout',
+      `Created checkout invoice: ${newSO.soNumber} for customer ${selectedCustomer?.name || 'Unknown'} · Total: ${totals.total.toFixed(2)} · Paid: ${paidNow.toFixed(2)} · Balance: ${creditOutstanding.toFixed(2)} · Status: ${derivedStatus}`
+    );
+
+    const companyObj = companies.find(c => sameId(c.id, effectiveCompanyId));
+    const branchObj = branches.find(b => sameId(b.id, effectiveBranchId));
+    const custLabel = selectedCustomer?.name || 'Walk-in Customer';
+    const orderAmtLabel = formatMoney(totals.total, activeCurrency, activeExchangeRate);
+    void dispatchPushEventToServer({
+      type: 'new_sales_order',
+      title: `New Order ${newSO.soNumber}`,
+      body: `${custLabel} ordered ${cart.length} item(s) - ${orderAmtLabel}${storeObj?.name ? ` - ${storeObj.name}` : ''}`,
+      companyId: effectiveCompanyId,
+      branchId: effectiveBranchId,
+      storeId: selectedStoreId,
+      companyName: companyObj?.name,
+      branchName: branchObj?.name,
+      storeName: storeObj?.name,
+      actorUserId: currentUser?.id ?? null,
+      relatedId: newSO.soNumber,
+      relatedPage: 'sales-order',
+    });
+
+    if (paidNow > 0.005) {
+      const paidLabel = formatMoney(paidNow, activeCurrency, activeExchangeRate);
+      void dispatchPushEventToServer({
+        type: 'customer_payment',
+        title: `Payment Received (${newSO.soNumber})`,
+        body: `${custLabel} paid ${paidLabel} (${derivedStatus}) via ${paymentMethod}${storeObj?.name ? ` - ${storeObj.name}` : ''}`,
+        companyId: effectiveCompanyId,
+        branchId: effectiveBranchId,
+        storeId: selectedStoreId,
+        companyName: companyObj?.name,
+        branchName: branchObj?.name,
+        storeName: storeObj?.name,
+        actorUserId: currentUser?.id ?? null,
+        relatedId: newSO.soNumber,
+        relatedPage: 'sales-order',
+      });
+    }
+
+    const soldProductIds = new Set(cart.map(c => String(c.productId)));
+    const touchedProducts = updatedStockItems.filter(p => soldProductIds.has(String(p.id)));
+    void evaluateAndDispatchStockAlerts({
+      products: touchedProducts,
+      storeId: selectedStoreId,
+      storeName: storeObj?.name,
+      branchId: effectiveBranchId,
+      branchName: branchObj?.name,
+      companyId: effectiveCompanyId,
+      companyName: companyObj?.name,
+      actorUserId: currentUser?.id ?? null,
+    });
+
+    setCashAmount(0);
+    setBankAmount(0);
+    setMobileAmount(0);
+    setPaymentReference('');
+    setCreditOverrideApprovedBy(null);
+    setDiscountOverrideApprovedBy(null);
     setCompletedOrder(newSO);
+  };
+
+  // Record Mid-Shift Safe Cash Drop
+  const handleRecordCashDrop = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShift) return;
+    const rawDrop = parseFloat(cashDropAmountStr) || 0;
+    if (rawDrop <= 0) {
+      toast.error(t('Enter a valid cash drop amount.'));
+      return;
+    }
+    const dropEntry: CashDropEntry = {
+      id: `drop_${Date.now()}`,
+      amount: round2(rawDrop),
+      reason: cashDropReason.trim() || 'Safe Drop',
+      droppedBy: currentUser?.name || currentUser?.username || 'Cashier',
+      droppedAt: new Date().toISOString()
+    };
+    const updatedShifts = posShifts.map(s => {
+      if (s.id === activeShift.id) {
+        return {
+          ...s,
+          cashDrops: [...(s.cashDrops || []), dropEntry]
+        };
+      }
+      return s;
+    });
+    saveAllData({ posShifts: updatedShifts });
+    logAction('POS Safe Cash Drop', `Dropped ${formatMoney(rawDrop, activeCurrency, activeExchangeRate)} from drawer (${dropEntry.reason})`);
+    toast.success(`${t('Cash drop recorded')}: ${formatMoney(rawDrop, activeCurrency, activeExchangeRate)}`);
+    setCashDropAmountStr('');
+    setShowCashDropModal(false);
   };
 
   // Open POS register shift
@@ -875,6 +1284,7 @@ export default function POSModal({
       openTime: new Date().toISOString(),
       openingFloat: floatAmount,
       expectedCashSales: 0,
+      cashDrops: [],
       salesOrderIds: [],
       status: 'Open'
     };
@@ -886,28 +1296,30 @@ export default function POSModal({
     logAction('Open POS Shift', `Opened register shift for cashier ${currentUser?.name || 'Cashier'} with float amount ${floatAmount}`);
   };
 
-  // Close POS register shift (strictly restricted to Company Admin)
+  // Close POS register shift (supports Blind Shift Close & Verification queue)
   const handleCloseShift = () => {
     if (!activeShift) return;
-    if (!isCompanyAdmin) {
-      toast.error(t('Access Denied: Only a Company Administrator has permission to close the cash drawer and reconcile the shift.'));
+    if (!canCloseActiveShift) {
+      toast.error(t('Access Denied: Only an assigned operator or store manager can close this shift.'));
       return;
     }
     const actualCash = parseFloat(closingCashActualStr) || 0;
-    const drawerExpenses = autoDrawerExpensesTotal;
-    const expectedTotal = activeShift.openingFloat + (activeShift.expectedCashSales || 0) - drawerExpenses;
-    const variance = actualCash - expectedTotal;
+    const reconcil = calculateShiftReconciliation(activeShift, actualCash, autoDrawerExpensesTotal);
     const allLinkedExpIds = Array.from(new Set([...(activeShift.expenseIds || []), ...linkedShiftExpenses.map(e => e.id)]));
+    const verificationStatus: 'Pending Review' | 'Verified' =
+      Math.abs(reconcil.variance) > 0.01 ? 'Pending Review' : 'Verified';
 
     const updatedShifts = posShifts.map(s => {
       if (s.id === activeShift.id) {
         return {
           ...s,
           closeTime: new Date().toISOString(),
-          closingCashActual: actualCash,
-          drawerExpensesTotal: drawerExpenses,
+          closingCashActual: reconcil.actualCountedCash,
+          drawerExpensesTotal: reconcil.drawerExpenses,
           expenseIds: allLinkedExpIds,
-          variance: variance,
+          variance: reconcil.variance,
+          blindClose: isBlindCloseShift,
+          verificationStatus,
           notes: closingNotes,
           status: 'Closed' as const
         };
@@ -918,11 +1330,15 @@ export default function POSModal({
     const reconciledShift = {
       ...activeShift,
       closeTime: new Date().toISOString(),
-      closingCashActual: actualCash,
-      drawerExpensesTotal: drawerExpenses,
+      closingCashActual: reconcil.actualCountedCash,
+      drawerExpensesTotal: reconcil.drawerExpenses,
+      totalCashDrops: reconcil.totalCashDrops,
+      expectedDrawerCash: reconcil.expectedDrawerCash,
       expenseIds: allLinkedExpIds,
       linkedExpenses: linkedShiftExpenses,
-      variance,
+      variance: reconcil.variance,
+      blindClose: isBlindCloseShift,
+      verificationStatus,
       notes: closingNotes,
       status: 'Closed' as const
     };
@@ -931,7 +1347,7 @@ export default function POSModal({
       posShifts: updatedShifts
     });
 
-    logAction('Close POS Shift', `Closed register shift with variance: ${variance} (Deducted ${drawerExpenses} USD in auto-linked drawer expenses)`);
+    logAction('Close POS Shift', `Closed register shift${isBlindCloseShift ? ' (Blind Count)' : ''} with variance: ${reconcil.variance}`);
     setReconciledShiftSummary(reconciledShift);
     setShowClosingModal(false);
   };
@@ -942,7 +1358,8 @@ export default function POSModal({
   if (reconciledShiftSummary) {
     const storeObj = stores.find(s => sameId(s.id, reconciledShiftSummary.storeId));
     const drawerExpTotal = reconciledShiftSummary.drawerExpensesTotal || 0;
-    const expectedTotal = reconciledShiftSummary.openingFloat + (reconciledShiftSummary.expectedCashSales || 0) - drawerExpTotal;
+    const cashDropsTotal = (reconciledShiftSummary.cashDrops || []).reduce((s: number, d: any) => s + (Number(d.amount) || 0), 0);
+    const expectedTotal = reconciledShiftSummary.openingFloat + (reconciledShiftSummary.expectedCashSales || 0) - drawerExpTotal - cashDropsTotal;
     const varAmount = reconciledShiftSummary.variance || 0;
     
     return (
@@ -964,7 +1381,20 @@ export default function POSModal({
           </div>
           <div className="p-6 space-y-4 overflow-y-auto max-h-[75vh]" id="shift-summary-print-area">
             <div className="text-center pb-4 border-b border-dashed">
-              <h4 className="font-black text-gray-900 text-base">SINGIDA TRADECORE ERP</h4>
+              {(() => {
+                const shiftCompany = resolveOrderCompanyDetails({
+                  order: { storeId: reconciledShiftSummary.storeId },
+                  companyId: currentUser?.companyId,
+                  companies,
+                  branches,
+                  stores,
+                  settings
+                });
+                const shiftTitle = (shiftCompany.isConfigured || shiftCompany.isDemo)
+                  ? shiftCompany.name
+                  : (shiftCompany.company?.name || storeObj?.name || 'TradeCore ERP');
+                return <h4 className="font-black text-gray-900 text-base uppercase">{shiftTitle}</h4>;
+              })()}
               <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Drawer Session Close Out Ledger</p>
               <p className="text-xs text-gray-500 font-semibold mt-1">Store Depot: {storeObj?.name || 'Store'}</p>
             </div>
@@ -990,6 +1420,12 @@ export default function POSModal({
                 <span className="text-gray-400">Expected Register Cash Sales</span>
                 <span className="font-bold text-emerald-700">+{formatMoney(reconciledShiftSummary.expectedCashSales || 0, activeCurrency, activeExchangeRate)}</span>
               </div>
+              {cashDropsTotal > 0 && (
+                <div className="flex justify-between font-semibold border-b pb-2 text-amber-700">
+                  <span className="font-bold">{t('Safe Cash Drops Deducted')}</span>
+                  <span className="font-bold">-{formatMoney(cashDropsTotal, activeCurrency, activeExchangeRate)}</span>
+                </div>
+              )}
               {drawerExpTotal > 0 && (
                 <div className="border-b pb-2 text-rose-700 space-y-1">
                   <div className="flex justify-between font-semibold">
@@ -1249,13 +1685,21 @@ export default function POSModal({
 
   if (completedOrder) {
     const cust = customers.find(c => c.id === completedOrder.customerId);
-    const storeObj = stores.find(s => sameId(s.id, completedOrder.storeId));
-
-    // Use store data directly (receipt branding from server)
-    const companyName = storeObj?.name || 'Store';
-    const companyBranch = storeObj?.location || '';
-    const companyPhone = storeObj?.phone || '';
-    const customLogo = localStorage.getItem('tradecore_receipt_custom_logo');
+    const posContacts = resolveReceiptHierarchyContacts({
+      order: completedOrder,
+      companyId: completedOrder.companyId ?? currentUser?.companyId,
+      companies,
+      branches,
+      stores,
+      settings
+    });
+    const posCompanyDetails = posContacts.company;
+    const isPosReady = posCompanyDetails.isConfigured || posCompanyDetails.isDemo;
+    const companyName = isPosReady ? posCompanyDetails.name : t('Company details not setup');
+    const companyBranch = isPosReady ? posCompanyDetails.address : '';
+    const companyPhone = isPosReady ? posCompanyDetails.phone : '';
+    const companyTin = isPosReady ? posCompanyDetails.tinNumber : '';
+    const customLogo = isPosReady ? posCompanyDetails.logo : null;
 
     return (
       <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -1279,8 +1723,15 @@ export default function POSModal({
                 </div>
               )}
               <h2 className="text-sm font-black uppercase tracking-wider text-gray-900">{companyName}</h2>
-              <p className="text-[10px] text-gray-500">{companyBranch}</p>
-              {companyPhone && <p className="text-[10px] text-gray-500">Tel: {companyPhone}</p>}
+              {isPosReady ? (
+                <>
+                  {companyBranch && <p className="text-[10px] text-gray-500">{companyBranch}</p>}
+                  {companyPhone && <p className="text-[10px] text-gray-500">Tel: {companyPhone}</p>}
+                  {companyTin && <p className="text-[10px] text-gray-700 font-bold">TIN: {companyTin}</p>}
+                </>
+              ) : (
+                <p className="text-[10px] text-amber-700 font-bold">{t('Please ask Company Admin to setup receipt details')}</p>
+              )}
               <div className="border-b border-dashed border-gray-300 my-2"></div>
               <h3 className="text-[11px] font-bold uppercase tracking-widest text-gray-900">SALES RECEIPT</h3>
               <div className="border-b border-dashed border-gray-300 my-2"></div>
@@ -1293,8 +1744,14 @@ export default function POSModal({
               </div>
               <div className="flex justify-between">
                 <span>STORE:</span>
-                <span className="font-bold">{stores.find(s => sameId(s.id, completedOrder.storeId))?.name || 'Main Store'}</span>
+                <span className="font-bold">{posContacts.storeName || stores.find(s => sameId(s.id, completedOrder.storeId))?.name || 'Main Store'}</span>
               </div>
+              {posContacts.branchName && (
+                <div className="flex justify-between">
+                  <span>BRANCH:</span>
+                  <span className="font-bold">{posContacts.branchName}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span>DATE:</span>
                 <span>{completedOrder.date}</span>
@@ -1347,9 +1804,47 @@ export default function POSModal({
                 <span>TOTAL AMOUNT</span>
                 <span className="text-brand">{formatMoney(completedOrder.total, activeCurrency, activeExchangeRate)}</span>
               </div>
+              <div className="flex justify-between text-[11px] text-gray-700 pt-1">
+                <span>PAYMENT STATUS</span>
+                <span className="uppercase">{completedOrder.paymentStatus} ({completedOrder.paymentMethod})</span>
+              </div>
+              {typeof completedOrder.amountPaid === 'number' && (
+                <div className="flex justify-between text-[11px] text-emerald-700">
+                  <span>PAID NOW</span>
+                  <span>{formatMoney(completedOrder.amountPaid, activeCurrency, activeExchangeRate)}</span>
+                </div>
+              )}
+              {(completedOrder.balanceDue ?? 0) > 0.005 && (
+                <>
+                  <div className="flex justify-between text-[11px] text-rose-700">
+                    <span>BALANCE DUE (CREDIT)</span>
+                    <span>{formatMoney(completedOrder.balanceDue || 0, activeCurrency, activeExchangeRate)}</span>
+                  </div>
+                  {completedOrder.dueDate && (
+                    <div className="flex justify-between text-[10px] text-gray-600">
+                      <span>DUE DATE</span>
+                      <span>{completedOrder.dueDate}</span>
+                    </div>
+                  )}
+                </>
+              )}
+              {completedOrder.paymentReference && (
+                <div className="flex justify-between text-[10px] text-gray-600">
+                  <span>REFERENCE</span>
+                  <span>{completedOrder.paymentReference}</span>
+                </div>
+              )}
             </div>
 
             <div className="border-b border-dashed border-gray-300 my-3"></div>
+
+            {(posContacts.storePhone || posContacts.branchPhone) && (
+              <div className="text-center text-[10px] text-gray-600 space-y-0.5 pb-2 border-b border-dashed border-gray-300">
+                <p className="font-bold uppercase tracking-wider text-gray-800">{t('Customer Assistance') || 'CUSTOMER ASSISTANCE'}</p>
+                {posContacts.storePhone && <p>Store Tel: <span className="font-bold">{posContacts.storePhone}</span></p>}
+                {posContacts.branchPhone && <p>Branch Tel: <span className="font-bold">{posContacts.branchPhone}</span></p>}
+              </div>
+            )}
 
             <div className="text-center text-[10px] text-gray-500 space-y-1">
               <p className="font-bold uppercase tracking-wider text-gray-700">THANK YOU FOR YOUR PATRONAGE!</p>
@@ -1435,7 +1930,18 @@ export default function POSModal({
                   }
                   const storeObj = stores.find(s => sameId(s.id, completedOrder.storeId)) || { name: 'Store' };
                   const custObj = customers.find(c => c.id === completedOrder.customerId) || { name: 'Walk-in' };
-                  const buffer = buildReceiptEscPosBuffer(completedOrder, storeObj, custObj, activeCurrency || '$');
+                  const buffer = buildReceiptEscPosBuffer(
+                    completedOrder,
+                    {
+                      ...storeObj,
+                      branchName: posContacts.branchName,
+                      branchPhone: posContacts.branchPhone,
+                      companyName: isPosReady ? companyName : undefined,
+                      companyPhone: isPosReady ? companyPhone : undefined
+                    },
+                    custObj,
+                    activeCurrency || '$'
+                  );
                   await sendEscPosBytes(buffer);
                   toast.success('Receipt sent directly to Bluetooth ESC/POS printer!');
                 } catch (err: any) {
@@ -1503,20 +2009,34 @@ export default function POSModal({
             </span>
             {activeShift && (
               <span className="text-[10px] bg-brand/20 border border-brand/50 text-brand px-2 py-0.5 rounded-full font-black uppercase tracking-wider">
-                Shift: {activeShift.username} | Float: {formatMoney(activeShift.openingFloat, activeCurrency, activeExchangeRate)} | Drawer: {formatMoney(activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal, activeCurrency, activeExchangeRate)}
-                {autoDrawerExpensesTotal > 0 && (
-                  <span className="text-rose-300 ml-1 font-semibold" title={t(`Auto-linked from ${linkedShiftExpenses.length} expense(s)`)}>
-                    (-{formatMoney(autoDrawerExpensesTotal, activeCurrency, activeExchangeRate)})
-                  </span>
+                Shift: {activeShift.username} | Float: {formatMoney(activeShift.openingFloat, activeCurrency, activeExchangeRate)} | Drawer: {formatMoney(activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal - activeShiftCashDropsTotal, activeCurrency, activeExchangeRate)}
+                {activeShiftCashDropsTotal > 0 && (
+                  <span className="text-amber-300 ml-1 font-semibold">(-{formatMoney(activeShiftCashDropsTotal, activeCurrency, activeExchangeRate)} drops)</span>
                 )}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2 sm:gap-3">
-            {activeShift && isCompanyAdmin && (
+            {activeShift && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCashDropAmountStr('');
+                  setCashDropReason('Safe Drop to Vault / Bank');
+                  setShowCashDropModal(true);
+                }}
+                className="bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                title="Record mid-shift cash safe drop"
+              >
+                <Vault className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t('Cash Drop')}</span>
+              </button>
+            )}
+            {activeShift && canCloseActiveShift && (
               <button
                 onClick={() => {
-                  setClosingCashActualStr(String(activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal));
+                  const expectedNow = activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal - activeShiftCashDropsTotal;
+                  setClosingCashActualStr(isBlindCloseShift ? '' : String(expectedNow));
                   setClosingNotes('');
                   setShowClosingModal(true);
                 }}
@@ -1583,7 +2103,7 @@ export default function POSModal({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && searchQuery.trim()) {
                         const q = searchQuery.trim().toLowerCase();
-                        const exactMatch = stockItems.find(
+                        const exactMatch = storeCatalogItems.find(
                           p => safeLower(p.code) === q || safeLower(p.name) === q
                         );
                         if (exactMatch) {
@@ -1661,13 +2181,34 @@ export default function POSModal({
                       </label>
                     </div>
                   ) : (
-                    allowNegativeStock && (
-                      <div className="flex items-center gap-1 border-l pl-3 border-gray-200">
+                    <div className="flex items-center gap-1.5 border-l pl-3 border-gray-200">
+                      {allowNegativeStock ? (
                         <span className="text-[10px] font-black text-amber-600 uppercase flex items-center gap-1">
                           ⚠️ {t('Negative Stock Allowed')}
                         </span>
-                      </div>
-                    )
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPinModalState({
+                              isOpen: true,
+                              title: t('Negative Stock Override'),
+                              reason: t('Allow selling items with zero/negative store balance using Supervisor PIN.'),
+                              capability: 'negative_stock',
+                              onAuthorized: (approver) => {
+                                setAllowNegativeStock(true);
+                                setPinModalState(null);
+                                logAction('Negative Stock Unlocked', `${approver.approverName} unlocked negative stock override in POS`);
+                                toast.success(t('Negative stock unlocked by Supervisor'));
+                              }
+                            })
+                          }
+                          className="text-[10px] font-bold text-amber-700 hover:underline flex items-center gap-1 cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3" /> {t('Unlock Negative Stock (PIN)')}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1941,20 +2482,52 @@ export default function POSModal({
                   </div>
                 </div>
 
-                {selectedCustomer && priceType === 'Wholesale' && (
-                  <div className="pt-2 border-t text-[10px] space-y-0.5 font-bold">
+                {selectedCustomer && (priceType === 'Wholesale' || creditEval.creditLimit > 0 || creditEval.currentDebt > 0) && (
+                  <div className="pt-2 border-t text-[10px] space-y-1 font-bold">
                     <div className="flex justify-between">
                       <span className="text-gray-400">CREDIT LIMIT:</span>
-                      <span className="text-gray-900">{formatMoney(selectedCustomer.creditLimit, activeCurrency, activeExchangeRate)}</span>
+                      <span className="text-gray-900">{formatMoney(creditEval.creditLimit, activeCurrency, activeExchangeRate)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-gray-400">CURRENT BAL:</span>
-                      <span className="text-amber-600">{formatMoney(selectedCustomer.balance, activeCurrency, activeExchangeRate)}</span>
+                      <span className="text-gray-400">CURRENT DEBT:</span>
+                      <span className={creditEval.overdueAmount > 0 ? 'text-rose-600' : 'text-amber-600'}>
+                        {formatMoney(creditEval.currentDebt, activeCurrency, activeExchangeRate)}
+                        {creditEval.overdueAmount > 0 ? ` (${t('Overdue')}: ${formatMoney(creditEval.overdueAmount, activeCurrency, activeExchangeRate)})` : ''}
+                      </span>
                     </div>
-                    {isCreditExceeded && (
-                      <div className="bg-red-50 text-red-700 p-1.5 rounded mt-1.5 border border-red-100 text-[9px] font-black uppercase tracking-wider flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>Credit Limit Exceeded!</span>
+                    {creditEval.blocked && (
+                      <div className="bg-red-50 text-red-700 p-2 rounded mt-1 border border-red-200 text-[10px] space-y-1">
+                        <div className="font-black uppercase tracking-wider flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{creditEval.hasOverdueInvoices ? t('Blocked: Overdue Invoice') : t('Blocked: Credit Limit Exceeded')}</span>
+                        </div>
+                        <p className="text-[10px] font-medium text-red-800">{creditEval.reason}</p>
+                        {creditOverrideApprovedBy ? (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                            <ShieldCheck className="w-3 h-3" /> {t('Override Approved')}: {creditOverrideApprovedBy}
+                          </div>
+                        ) : !canBypassCreditLimit(currentUser) ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPinModalState({
+                                isOpen: true,
+                                title: t('Credit Limit Override'),
+                                reason: creditEval.reason || t('Authorize credit order override with Supervisor PIN.'),
+                                capability: 'credit',
+                                onAuthorized: (approver) => {
+                                  setCreditOverrideApprovedBy(approver.approverName);
+                                  setPinModalState(null);
+                                  logAction('Supervisor Credit Override', `${approver.approverName} unlocked credit checkout for ${selectedCustomer.name}`);
+                                  toast.success(`${t('Credit override approved by')} ${approver.approverName}`);
+                                }
+                              })
+                            }
+                            className="px-2.5 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-bold text-[10px] uppercase tracking-wider"
+                          >
+                            {t('Override with Supervisor PIN')}
+                          </button>
+                        ) : null}
                       </div>
                     )}
                   </div>
@@ -2141,7 +2714,7 @@ export default function POSModal({
                       </div>
                       <div className="flex justify-between items-center bg-gray-50 px-2.5 py-1.5 rounded-lg border border-gray-200/60">
                         <span className="font-bold text-gray-400 uppercase tracking-wider text-[8px]">{t('Store Catalog Items')}</span>
-                        <span className="font-black text-gray-700">{stockItems.length} {t('products registered')}</span>
+                        <span className="font-black text-gray-700">{storeCatalogItems.length} {t('products registered')}</span>
                       </div>
                     </div>
                   </div>
@@ -2232,6 +2805,7 @@ export default function POSModal({
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
                               placeholder="0"
                               value={cashAmount || ''}
                               onChange={(e) => setCashAmount(parseFloat(e.target.value) || 0)}
@@ -2243,6 +2817,7 @@ export default function POSModal({
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
                               placeholder="0"
                               value={bankAmount || ''}
                               onChange={(e) => setBankAmount(parseFloat(e.target.value) || 0)}
@@ -2250,20 +2825,17 @@ export default function POSModal({
                             />
                           </div>
                           <div className="space-y-0.5">
-                            <label className="text-[8px] font-bold text-gray-400 uppercase">{t('Mobile')}</label>
+                            <label className="text-[8px] font-bold text-gray-400 uppercase">{t('M-Pesa / Mobile')}</label>
                             <input
                               type="number"
                               min="0"
+                              step="0.01"
                               placeholder="0"
                               value={mobileAmount || ''}
                               onChange={(e) => setMobileAmount(parseFloat(e.target.value) || 0)}
                               className="w-full px-1.5 py-1 border border-gray-300 rounded text-[11px] font-bold font-mono outline-none"
                             />
                           </div>
-                        </div>
-                        <div className="text-[10px] font-bold text-indigo-500 mt-1 flex justify-between font-mono">
-                          <span>{t('Total Split Paid')}:</span>
-                          <span>{formatMoney(cashAmount + bankAmount + mobileAmount, activeCurrency, activeExchangeRate)}</span>
                         </div>
                       </div>
                     )}
@@ -2277,6 +2849,7 @@ export default function POSModal({
                         <input
                           type="number"
                           min="0"
+                          step="0.01"
                           placeholder="Enter deposit amount"
                           value={paymentMethod === 'Cash' ? cashAmount || '' : (paymentMethod === 'Bank' ? bankAmount || '' : mobileAmount || '')}
                           onChange={(e) => {
@@ -2287,6 +2860,66 @@ export default function POSModal({
                           }}
                           className="w-full px-2 py-1 border border-gray-300 rounded text-xs font-semibold font-mono outline-none focus:border-brand"
                         />
+                      </div>
+                    )}
+
+                    {/* Live Paid Now / Balance Due / Due Date & Reference */}
+                    {(paymentMethod === 'Split' || paymentStatus !== 'Paid' || paymentMethod === 'Bank' || paymentMethod === 'Mobile Money') && (
+                      <div className="space-y-1.5 pt-2 border-t border-gray-100 mt-1 text-[10px]">
+                        <div className="grid grid-cols-3 gap-1.5 font-mono bg-gray-50 p-1.5 rounded-lg border border-gray-200/80">
+                          <div>
+                            <span className="text-[8px] font-sans font-semibold text-gray-500 uppercase block">{t('Paid Now')}</span>
+                            <span className="font-bold text-emerald-700">{formatMoney(livePaymentBreakdown.paidNow, activeCurrency, activeExchangeRate)}</span>
+                          </div>
+                          <div>
+                            <span className="text-[8px] font-sans font-semibold text-gray-500 uppercase block">{t('Balance Due')}</span>
+                            <span className={`font-bold ${livePaymentBreakdown.balanceDue > 0.005 ? 'text-rose-600' : 'text-gray-700'}`}>
+                              {formatMoney(livePaymentBreakdown.balanceDue, activeCurrency, activeExchangeRate)}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[8px] font-sans font-semibold text-gray-500 uppercase block">{t('Status')}</span>
+                            <span className={`font-bold uppercase ${
+                              livePaymentBreakdown.derivedStatus === 'Paid'
+                                ? 'text-emerald-700'
+                                : livePaymentBreakdown.derivedStatus === 'Partially Paid'
+                                ? 'text-amber-700'
+                                : 'text-rose-700'
+                            }`}>
+                              {t(livePaymentBreakdown.derivedStatus)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {livePaymentBreakdown.overpaid && (
+                          <p className="text-[10px] font-bold text-rose-600">
+                            {t('Paid amount cannot exceed order total')}
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="space-y-0.5">
+                            <label className="text-[8px] font-bold text-gray-400 uppercase">{t('Payment Reference')}</label>
+                            <input
+                              type="text"
+                              placeholder={t('M-Pesa / Bank Ref...')}
+                              value={paymentReference}
+                              onChange={(e) => setPaymentReference(e.target.value)}
+                              className="w-full px-1.5 py-1 border border-gray-300 rounded text-[11px] outline-none focus:border-brand"
+                            />
+                          </div>
+                          {livePaymentBreakdown.balanceDue > 0.005 && (
+                            <div className="space-y-0.5">
+                              <label className="text-[8px] font-bold text-gray-400 uppercase">{t('Due Date')}</label>
+                              <input
+                                type="date"
+                                value={paymentDueDate}
+                                onChange={(e) => setPaymentDueDate(e.target.value)}
+                                className="w-full px-1.5 py-1 border border-gray-300 rounded text-[11px] font-mono outline-none focus:border-brand"
+                              />
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2307,24 +2940,26 @@ export default function POSModal({
                     {formatMoney(totals.total, activeCurrency, activeExchangeRate)}
                   </span>
                 </div>
-                <div className="flex justify-between items-center text-xs text-emerald-800 bg-emerald-50/80 p-2 rounded-xl border border-emerald-200 mt-1">
-                  <div className="flex items-center gap-1.5 font-extrabold">
-                    <TrendingUp className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>{t('Estimated Gross Profit')}</span>
+                {canViewProfit && (
+                  <div className="flex justify-between items-center text-xs text-emerald-800 bg-emerald-50/80 p-2 rounded-xl border border-emerald-200 mt-1">
+                    <div className="flex items-center gap-1.5 font-extrabold">
+                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{t('Estimated Gross Profit')}</span>
+                    </div>
+                    <div className="flex items-center gap-2 font-black">
+                      <span className="text-emerald-700">+{formatMoney(totals.profit, activeCurrency, activeExchangeRate)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowProfitBreakdownModal(true)}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded text-[10px] font-bold uppercase transition flex items-center gap-1 cursor-pointer shadow-2xs"
+                        title={t('View step-by-step profit & COGS calculation breakdown')}
+                      >
+                        <Info className="w-3 h-3" />
+                        {t('Breakdown')}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 font-black">
-                    <span className="text-emerald-700">+{formatMoney(totals.profit, activeCurrency, activeExchangeRate)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowProfitBreakdownModal(true)}
-                      className="bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded text-[10px] font-bold uppercase transition flex items-center gap-1 cursor-pointer shadow-2xs"
-                      title={t('View step-by-step profit & COGS calculation breakdown')}
-                    >
-                      <Info className="w-3 h-3" />
-                      {t('Breakdown')}
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
 
               <div className="flex gap-2">
@@ -2337,8 +2972,8 @@ export default function POSModal({
                 </button>
                 <button
                   type="button"
-                  onClick={handleCheckout}
-                  disabled={cart.length === 0 || isCreditExceeded}
+                  onClick={() => handleCheckout()}
+                  disabled={cart.length === 0}
                   className="flex-2 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white font-extrabold rounded-xl text-xs uppercase tracking-wider shadow-md transition flex items-center justify-center gap-1.5 disabled:cursor-not-allowed"
                 >
                   <CheckCircle className="w-4 h-4" />
@@ -2351,58 +2986,76 @@ export default function POSModal({
 
         </div>
 
-        {/* Close shift submodal form */}
-        {showClosingModal && activeShift && isCompanyAdmin && (
+        {/* Close shift submodal form (Blind Shift Close aware) */}
+        {showClosingModal && activeShift && canCloseActiveShift && (
           <div className="fixed inset-0 z-55 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
               <div className="px-5 py-4 border-b flex items-center justify-between bg-red-900 text-white">
                 <span className="font-bold flex items-center gap-2 text-sm">
-                  <AlertTriangle className="w-5 h-5 text-amber-400" /> {t('Close Cash Drawer & Reconcile')}
+                  <AlertTriangle className="w-5 h-5 text-amber-400" />
+                  {isBlindCloseShift ? t('Blind Cash Count & Close Shift') : t('Close Cash Drawer & Reconcile')}
                 </span>
                 <button onClick={() => setShowClosingModal(false)} className="p-1 hover:bg-red-800 rounded text-red-200 hover:text-white">
                   <X className="w-5 h-5" />
                 </button>
               </div>
               <div className="p-6 space-y-4">
-                <div className="bg-slate-50 p-4 rounded-xl space-y-2 text-xs font-semibold">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">{t('Opening Float')}:</span>
-                    <span className="font-bold text-gray-900">{formatMoney(activeShift.openingFloat, activeCurrency, activeExchangeRate)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">{t('Total Shift Cash Sales')}:</span>
-                    <span className="font-bold text-emerald-600">+{formatMoney(activeShift.expectedCashSales || 0, activeCurrency, activeExchangeRate)}</span>
-                  </div>
-                  {autoDrawerExpensesTotal > 0 && (
-                    <div className="space-y-1.5 pt-1 border-t border-dashed border-slate-200">
-                      <div className="flex justify-between text-rose-600">
-                        <span className="font-bold flex items-center gap-1">
-                          <ArrowDownRight className="w-3.5 h-3.5" />
-                          {t('Drawer Cash Expenses Paid Out')}:
-                        </span>
-                        <span className="font-bold font-mono">-{formatMoney(autoDrawerExpensesTotal, activeCurrency, activeExchangeRate)}</span>
-                      </div>
-                      {linkedShiftExpenses.length > 0 && (
-                        <div className="bg-rose-50/80 border border-rose-200/80 rounded-lg p-2 max-h-24 overflow-y-auto space-y-1">
-                          {linkedShiftExpenses.map(exp => (
-                            <div key={exp.id} className="flex justify-between items-center text-[10px] text-gray-700">
-                              <span className="truncate max-w-[190px]" title={exp.description}>
-                                • {exp.description} <span className="text-gray-400 font-mono">({exp.category})</span>
-                              </span>
-                              <span className="font-mono font-bold text-rose-700 shrink-0">
-                                -{formatMoney(exp.amount, activeCurrency, activeExchangeRate)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                {isBlindCloseShift ? (
+                  <div className="bg-indigo-50 border border-indigo-200 p-4 rounded-xl text-xs text-indigo-900 space-y-1">
+                    <div className="font-black uppercase tracking-wider text-[10px] text-indigo-700 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5" /> {t('Blind Shift Reconciliation Mode')}
                     </div>
-                  )}
-                  <div className="flex justify-between border-t pt-2 font-black text-gray-900">
-                    <span>{t('Expected Total Drawer Cash')}:</span>
-                    <span>{formatMoney(activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal, activeCurrency, activeExchangeRate)}</span>
+                    <p className="text-[11px] leading-relaxed">
+                      {t('Expected drawer totals are hidden until you submit your physical cash count. Once submitted, any cash variance is automatically logged for Supervisor verification.')}
+                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div className="bg-slate-50 p-4 rounded-xl space-y-2 text-xs font-semibold">
+                    <div className="flex justify-between">
+                      <span className="text-gray-400">{t('Opening Float')}:</span>
+                      <span className="font-bold text-gray-900">{formatMoney(activeShift.openingFloat, activeCurrency, activeExchangeRate)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-400">{t('Total Shift Cash Sales')}:</span>
+                      <span className="font-bold text-emerald-600">+{formatMoney(activeShift.expectedCashSales || 0, activeCurrency, activeExchangeRate)}</span>
+                    </div>
+                    {activeShiftCashDropsTotal > 0 && (
+                      <div className="flex justify-between text-amber-700">
+                        <span className="font-bold">{t('Safe Cash Drops Deducted')}:</span>
+                        <span className="font-bold font-mono">-{formatMoney(activeShiftCashDropsTotal, activeCurrency, activeExchangeRate)}</span>
+                      </div>
+                    )}
+                    {autoDrawerExpensesTotal > 0 && (
+                      <div className="space-y-1.5 pt-1 border-t border-dashed border-slate-200">
+                        <div className="flex justify-between text-rose-600">
+                          <span className="font-bold flex items-center gap-1">
+                            <ArrowDownRight className="w-3.5 h-3.5" />
+                            {t('Drawer Cash Expenses Paid Out')}:
+                          </span>
+                          <span className="font-bold font-mono">-{formatMoney(autoDrawerExpensesTotal, activeCurrency, activeExchangeRate)}</span>
+                        </div>
+                        {linkedShiftExpenses.length > 0 && (
+                          <div className="bg-rose-50/80 border border-rose-200/80 rounded-lg p-2 max-h-24 overflow-y-auto space-y-1">
+                            {linkedShiftExpenses.map(exp => (
+                              <div key={exp.id} className="flex justify-between items-center text-[10px] text-gray-700">
+                                <span className="truncate max-w-[190px]" title={exp.description}>
+                                  • {exp.description} <span className="text-gray-400 font-mono">({exp.category})</span>
+                                </span>
+                                <span className="font-mono font-bold text-rose-700 shrink-0">
+                                  -{formatMoney(exp.amount, activeCurrency, activeExchangeRate)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t pt-2 font-black text-gray-900">
+                      <span>{t('Expected Total Drawer Cash')}:</span>
+                      <span>{formatMoney(activeShift.openingFloat + (activeShift.expectedCashSales || 0) - autoDrawerExpensesTotal - activeShiftCashDropsTotal, activeCurrency, activeExchangeRate)}</span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
@@ -2433,16 +3086,19 @@ export default function POSModal({
                   )}
                 </div>
 
-                {/* Live Discrepancy Tracking Card */}
-                {(() => {
-                  const drawerExp = autoDrawerExpensesTotal;
-                  const expectedTotal = activeShift.openingFloat + (activeShift.expectedCashSales || 0) - drawerExp;
-                  const actualCash = parseFloat(closingCashActualStr) || 0;
-                  const discrepancy = actualCash - expectedTotal;
+                {/* Live Discrepancy Tracking Card (Hidden during Blind Count) */}
+                {!isBlindCloseShift && (() => {
+                  const reconcil = calculateShiftReconciliation(
+                    activeShift,
+                    parseFloat(closingCashActualStr) || 0,
+                    autoDrawerExpensesTotal
+                  );
+                  const expectedTotal = reconcil.expectedDrawerCash;
+                  const discrepancy = reconcil.variance;
 
                   return (
                     <div className={`p-3 rounded-xl border text-xs font-semibold ${
-                      discrepancy === 0
+                      Math.abs(discrepancy) <= 0.01
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                         : discrepancy > 0
                         ? 'bg-blue-50 border-blue-200 text-blue-800'
@@ -2455,18 +3111,18 @@ export default function POSModal({
                       <div className="flex justify-between items-center border-t border-current/10 pt-1.5 mt-1.5 font-bold">
                         <span>{t('Discrepancy Status')}:</span>
                         <span>
-                          {discrepancy === 0 && (
+                          {Math.abs(discrepancy) <= 0.01 && (
                             <span className="text-emerald-700">✓ {t('Balanced')}</span>
                           )}
-                          {discrepancy > 0 && (
+                          {discrepancy > 0.01 && (
                             <span className="text-blue-700">+{formatMoney(discrepancy, activeCurrency, activeExchangeRate)} ({t('Overage')})</span>
                           )}
-                          {discrepancy < 0 && (
+                          {discrepancy < -0.01 && (
                             <span className="text-red-700">{formatMoney(discrepancy, activeCurrency, activeExchangeRate)} ({t('Shortage')})</span>
                           )}
                         </span>
                       </div>
-                      {discrepancy < 0 && (
+                      {discrepancy < -0.01 && (
                         <p className="text-[10px] text-red-600 mt-1.5 font-medium italic animate-pulse">
                           * {t('Please justify this shortage in the shift closing notes below.')}
                         </p>
@@ -2504,6 +3160,69 @@ export default function POSModal({
               </div>
             </div>
           </div>
+        )}
+
+        {/* Mid-Shift Cash Drop Modal */}
+        {showCashDropModal && activeShift && (
+          <div className="fixed inset-0 z-55 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+              <div className="px-5 py-4 border-b flex items-center justify-between bg-amber-700 text-white">
+                <span className="font-bold flex items-center gap-2 text-sm">
+                  <Vault className="w-4 h-4 text-amber-200" /> {t('Record Mid-Shift Cash Safe Drop')}
+                </span>
+                <button type="button" onClick={() => setShowCashDropModal(false)} className="p-1 hover:bg-amber-800 rounded">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handleRecordCashDrop} className="p-5 space-y-4 text-xs">
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-wider text-gray-500 block mb-1">{t('Amount Removed from Drawer (USD Base)')}</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={cashDropAmountStr}
+                    onChange={(e) => setCashDropAmountStr(e.target.value)}
+                    placeholder="e.g. 200"
+                    className="w-full px-3 py-2 border rounded-lg font-mono font-bold outline-none focus:border-brand"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-wider text-gray-500 block mb-1">{t('Reason / Safe Reference')}</label>
+                  <input
+                    type="text"
+                    required
+                    value={cashDropReason}
+                    onChange={(e) => setCashDropReason(e.target.value)}
+                    className="w-full px-3 py-2 border rounded-lg font-semibold outline-none focus:border-brand"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t">
+                  <button type="button" onClick={() => setShowCashDropModal(false)} className="px-3.5 py-2 border rounded-lg font-bold text-gray-600">{t('Cancel')}</button>
+                  <button type="submit" className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold">{t('Confirm Safe Drop')}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Supervisor PIN Approval Modal */}
+        {pinModalState && (
+          <ManagerPinModal
+            isOpen={pinModalState.isOpen}
+            title={pinModalState.title}
+            reason={pinModalState.reason}
+            capability={pinModalState.capability}
+            companyId={effectiveStoreCompanyId}
+            branchId={selectedStoreObj?.branchId}
+            storeId={selectedStoreId}
+            users={users}
+            settings={settings}
+            onCancel={() => setPinModalState(null)}
+            onAuthorized={pinModalState.onAuthorized}
+            t={t}
+          />
         )}
 
         {/* Profit & COGS Calculation Breakdown Modal */}

@@ -23,7 +23,11 @@ import {
   Shield,
   ShieldCheck,
   Lock,
-  AlertTriangle
+  Unlock,
+  AlertTriangle,
+  BarChart3,
+  ArrowUpRight,
+  ArrowDownLeft
 } from 'lucide-react';
 import { 
   AccountingAccount, 
@@ -32,8 +36,14 @@ import {
   AccountType, 
   AccountCategory, 
   VoucherType,
-  Company 
+  Company,
+  Settings
 } from '../types';
+import { toast } from '../utils/toast';
+import { isDateInLockedFiscalPeriod } from '../utils/operationsHelper';
+import { round2 } from '../utils/receivablesHelper';
+import { sameId } from '../utils/idUtils';
+import { dispatchPushEventToServer } from '../utils/webPushClient';
 
 interface AccountingTallyProps {
   currentCompanyId: string;
@@ -49,13 +59,19 @@ interface AccountingTallyProps {
   stockItems?: any[];
   customers?: any[];
   suppliers?: any[];
+  orderPayments?: any[];
+  supplierPayments?: any[];
+  salesReturns?: any[];
+  stocktakes?: any[];
+  settings?: Settings;
+  onUpdateSettings?: (next: Settings) => void;
   onSelectCompany?: (companyId: string) => void;
   activeCurrency?: string;
   activeExchangeRate?: number;
   currentUser?: any;
 }
 
-type TabMode = 'trial_balance' | 'vouchers' | 'ledger' | 'chart_of_accounts';
+type TabMode = 'trial_balance' | 'balance_sheet' | 'vouchers' | 'ledger' | 'chart_of_accounts';
 
 export const AccountingTally: React.FC<AccountingTallyProps> = ({
   currentCompanyId,
@@ -71,6 +87,12 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   stockItems = [],
   customers = [],
   suppliers = [],
+  orderPayments = [],
+  supplierPayments = [],
+  salesReturns = [],
+  stocktakes = [],
+  settings,
+  onUpdateSettings,
   onSelectCompany,
   activeCurrency = 'TZS',
   activeExchangeRate = 1,
@@ -168,11 +190,18 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
     }, 0);
   }, [companySales]);
 
-  // 3. Accounts Receivable (Debtors from credit sales)
+  // 3. Accounts Receivable (Debtors from credit & partially paid sales)
   const totalReceivables = useMemo(() => {
-    return companySales
-      .filter(so => so.paymentStatus === 'Credit' || so.paymentStatus === 'Partial' || so.status === 'Credit')
-      .reduce((sum, so) => sum + (Number(so.balanceDue || so.dueAmount || so.total) || 0), 0);
+    return companySales.reduce((sum, so) => {
+      const status = String(so.paymentStatus || so.status || '');
+      const isRec = status === 'Credit' || status === 'Partial' || status === 'Partially Paid';
+      const total = Number(so.total) || 0;
+      const paid = Number(so.amountPaid ?? so.paidAmount) || 0;
+      const bal = typeof so.balanceDue === 'number'
+        ? so.balanceDue
+        : (typeof so.dueAmount === 'number' ? so.dueAmount : (isRec ? Math.max(0, total - paid) : 0));
+      return sum + (bal > 0.005 ? bal : 0);
+    }, 0);
   }, [companySales]);
 
   // 4. Purchase Orders & Accounts Payable for active company
@@ -182,9 +211,24 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   }, [purchaseOrders, isCompanyMatch]);
 
   const totalPayables = useMemo(() => {
-    return companyPurchases
-      .filter(po => po.status === 'Pending' || po.paymentStatus === 'Credit' || po.paymentStatus === 'Pending')
-      .reduce((sum, po) => sum + (Number(po.balanceDue || po.dueAmount || po.total) || 0), 0);
+    return companyPurchases.reduce((sum, po) => {
+      const pStatus = String(po.paymentStatus || '');
+      const pTerms = String(po.paymentTerms || '');
+      const isPayable =
+        po.status === 'Pending' ||
+        pStatus === 'Credit' ||
+        pStatus === 'Pending' ||
+        pStatus === 'Partial' ||
+        pStatus === 'Partially Paid' ||
+        pTerms === 'Credit / On Account' ||
+        pTerms === 'Partial Deposit';
+      const total = Number(po.total) || 0;
+      const paid = Number(po.amountPaid ?? po.paidAmount) || 0;
+      const bal = typeof po.balanceDue === 'number'
+        ? po.balanceDue
+        : (typeof po.dueAmount === 'number' ? po.dueAmount : (isPayable ? Math.max(0, total - paid) : 0));
+      return sum + (bal > 0.005 ? bal : 0);
+    }, 0);
   }, [companyPurchases]);
 
   // 5. Operating Expenses for active company
@@ -265,6 +309,61 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   const [editingVoucher, setEditingVoucher] = useState<JournalVoucher | null>(null);
   const [voucherToDelete, setVoucherToDelete] = useState<JournalVoucher | null>(null);
 
+  // Fiscal Period Lock controls
+  const [periodMonthInput, setPeriodMonthInput] = useState<string>(new Date().toISOString().slice(0, 7));
+  const lockedFiscalMonths = useMemo(() => {
+    return settings?.lockedFiscalPeriods?.[String(selectedCompanyId)] || [];
+  }, [settings, selectedCompanyId]);
+
+  const handleToggleFiscalPeriodLock = (monthKey: string) => {
+    if (!canManageCOA) {
+      toast.error('Only Company Administrators can lock or unlock fiscal periods.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+      toast.error('Select a valid fiscal month (YYYY-MM).');
+      return;
+    }
+    if (!onUpdateSettings || !settings) {
+      toast.error('Settings persistence is unavailable in this view.');
+      return;
+    }
+    const currentList = settings.lockedFiscalPeriods?.[String(selectedCompanyId)] || [];
+    const exists = currentList.includes(monthKey);
+    const nextList = exists
+      ? currentList.filter(m => m !== monthKey)
+      : [...currentList, monthKey].sort();
+    onUpdateSettings({
+      ...settings,
+      lockedFiscalPeriods: {
+        ...(settings.lockedFiscalPeriods || {}),
+        [String(selectedCompanyId)]: nextList
+      }
+    });
+    if (!exists) {
+      let actorId: string | number | null = null;
+      try {
+        const stored = localStorage.getItem('tradecore_user');
+        if (stored) actorId = JSON.parse(stored)?.id ?? null;
+      } catch {}
+      void dispatchPushEventToServer({
+        type: 'fiscal_period_locked',
+        title: `Fiscal Period Locked: ${monthKey}`,
+        body: `${currentCompany.name} fiscal period ${monthKey} has been locked by administration.`,
+        companyId: selectedCompanyId,
+        companyName: currentCompany.name,
+        actorUserId: actorId,
+        relatedId: monthKey,
+        relatedPage: 'accounting',
+      });
+    }
+    toast.success(
+      exists
+        ? `Unlocked fiscal period ${monthKey} for ${currentCompany.name}.`
+        : `Locked fiscal period ${monthKey} for ${currentCompany.name}.`
+    );
+  };
+
   // Pre-seed standard accounts tailored specifically to this active company with double-entry balanced initial state
   const defaultAccounts: AccountingAccount[] = useMemo(() => {
     const initialCash = 1000000;
@@ -322,9 +421,23 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
     const packagingAcc = accounts.find(a => a.code === '5050') || accounts[3] || accounts[0];
     const generalExpAcc = accounts.find(a => a.code === '5060') || packagingAcc || accounts[3] || accounts[0];
 
+    // Company-scoped repayments, supplier payments, sales returns & approved stocktakes
+    const compOrderRepayments = (Array.isArray(orderPayments) ? orderPayments : []).filter(
+      p => p && p.paymentType === 'repayment' && isCompanyMatch(p)
+    );
+    const compSupplierPayments = (Array.isArray(supplierPayments) ? supplierPayments : []).filter(
+      p => p && !p.isDeleted && isCompanyMatch(p)
+    );
+    const compSalesReturns = (Array.isArray(salesReturns) ? salesReturns : []).filter(
+      r => r && !r.isDeleted && isCompanyMatch(r)
+    );
+    const compApprovedStocktakes = (Array.isArray(stocktakes) ? stocktakes : []).filter(
+      st => st && st.status === 'Approved' && isCompanyMatch(st)
+    );
+
     // 1. Live Sales Orders -> Sales Vouchers (SV)
     companySales.forEach((so, idx) => {
-      const total = Number(so.total) || 0;
+      const total = round2(Number(so.total) || 0);
       if (total <= 0) return;
 
       const cust = customers.find(c => String(c.id) === String(so.customerId));
@@ -334,22 +447,27 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       const soNum = so.soNumber || `SO-${so.id}`;
       const vNo = `SV-${soNum}`;
 
+      const repaidLaterForOrder = round2(
+        compOrderRepayments
+          .filter(p => sameId(p.orderId, so.id))
+          .reduce((s, p) => s + (Number(p.amount) || 0), 0)
+      );
+      const currentPaid = typeof so.amountPaid === 'number'
+        ? so.amountPaid
+        : (so.paymentStatus === 'Paid'
+            ? total
+            : (so.paymentStatus === 'Credit'
+                ? 0
+                : (Number(so.paidAmount) || 0)));
+      const initialPaidTotal = round2(Math.max(0, Math.min(total, currentPaid - repaidLaterForOrder)));
+      const initialUnpaid = round2(Math.max(0, total - initialPaidTotal));
+
       const entries: JournalVoucherEntry[] = [];
 
-      // Determine Debit Leg: Cash, Bank, Split, or Credit / Debtors
-      if (so.paymentStatus === 'Credit') {
-        entries.push({
-          id: `ent_dr_ar_${so.id}_${idx}`,
-          accountId: debtorAcc.id,
-          accountName: debtorAcc.name,
-          type: 'Debit',
-          amount: total,
-          notes: `[${debtorAcc.code}] Credit receivables from ${customerName}`
-        });
-      } else if (so.paymentMethod === 'Split' && so.paymentSplit) {
-        const cashAmt = Number(so.paymentSplit.cash) || 0;
-        const bankAmt = (Number(so.paymentSplit.bank) || 0) + (Number(so.paymentSplit.mobile) || 0);
-        const creditAmt = Math.max(0, total - (cashAmt + bankAmt));
+      if (so.paymentMethod === 'Split' && so.paymentSplit) {
+        const cashAmt = round2(Number(so.paymentSplit.cash) || 0);
+        const bankAmt = round2((Number(so.paymentSplit.bank) || 0) + (Number(so.paymentSplit.mobile) || 0) + (Number(so.paymentSplit.mpesa) || 0) + (Number(so.paymentSplit.card) || 0));
+        const creditAmt = round2(Math.max(0, total - (cashAmt + bankAmt)));
 
         if (cashAmt > 0) {
           entries.push({
@@ -368,7 +486,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
             accountName: bankAcc.name,
             type: 'Debit',
             amount: bankAmt,
-            notes: `[${bankAcc.code}] Bank / Mobile transfer on Order #${soNum}`
+            notes: `[${bankAcc.code}] Bank / Mobile / Card transfer on Order #${soNum}`
           });
         }
         if (creditAmt > 0) {
@@ -381,35 +499,29 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
             notes: `[${debtorAcc.code}] Credit portion receivable from ${customerName}`
           });
         }
-      } else if (so.paymentStatus === 'Partial') {
-        const paidAmt = Number(so.paidAmount) || (total * 0.5);
-        const unpaidAmt = Math.max(0, total - paidAmt);
-        const isBank = so.paymentMethod === 'Bank' || so.paymentMethod === 'Mobile Money';
+      } else if (initialUnpaid > 0.005) {
+        const isBank = so.paymentMethod === 'Bank' || so.paymentMethod === 'Mobile Money' || so.paymentMethod === 'M-Pesa' || so.paymentMethod === 'Card';
         const targetSettlementAcc = isBank ? bankAcc : cashAcc;
-
-        if (paidAmt > 0) {
+        if (initialPaidTotal > 0.005) {
           entries.push({
             id: `ent_dr_part_${so.id}_${idx}`,
             accountId: targetSettlementAcc.id,
             accountName: targetSettlementAcc.name,
             type: 'Debit',
-            amount: paidAmt,
-            notes: `[${targetSettlementAcc.code}] Deposit collected on Order #${soNum}`
+            amount: initialPaidTotal,
+            notes: `[${targetSettlementAcc.code}] Initial payment collected on Order #${soNum}`
           });
         }
-        if (unpaidAmt > 0) {
-          entries.push({
-            id: `ent_dr_ar_${so.id}_${idx}`,
-            accountId: debtorAcc.id,
-            accountName: debtorAcc.name,
-            type: 'Debit',
-            amount: unpaidAmt,
-            notes: `[${debtorAcc.code}] Remaining balance receivable from ${customerName}`
-          });
-        }
+        entries.push({
+          id: `ent_dr_ar_${so.id}_${idx}`,
+          accountId: debtorAcc.id,
+          accountName: debtorAcc.name,
+          type: 'Debit',
+          amount: initialUnpaid,
+          notes: `[${debtorAcc.code}] Receivable balance from ${customerName}`
+        });
       } else {
-        // Paid in full
-        const isBank = so.paymentMethod === 'Bank' || so.paymentMethod === 'Mobile Money';
+        const isBank = so.paymentMethod === 'Bank' || so.paymentMethod === 'Mobile Money' || so.paymentMethod === 'M-Pesa' || so.paymentMethod === 'Card';
         const targetSettlementAcc = isBank ? bankAcc : cashAcc;
         entries.push({
           id: `ent_dr_full_${so.id}_${idx}`,
@@ -421,7 +533,6 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
         });
       }
 
-      // Credit Leg: Sales Revenue
       entries.push({
         id: `ent_cr_sales_${so.id}_${idx}`,
         accountId: salesAccount.id,
@@ -431,8 +542,8 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
         notes: `[${salesAccount.code}] Revenue recognized on Order #${soNum} - ${customerName}`
       });
 
-      const totalDr = entries.filter(e => e.type === 'Debit').reduce((s, e) => s + e.amount, 0);
-      const totalCr = entries.filter(e => e.type === 'Credit').reduce((s, e) => s + e.amount, 0);
+      const totalDr = round2(entries.filter(e => e.type === 'Debit').reduce((s, e) => s + e.amount, 0));
+      const totalCr = round2(entries.filter(e => e.type === 'Credit').reduce((s, e) => s + e.amount, 0));
 
       list.push({
         id: `sys_v_so_${so.id}`,
@@ -449,9 +560,50 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       });
     });
 
+    // 1b. Customer Debt Repayments -> Receipt Vouchers (RV)
+    compOrderRepayments.forEach((pay, idx) => {
+      const amt = round2(Number(pay.amount) || 0);
+      if (amt <= 0) return;
+      const isBank = pay.method === 'Bank' || pay.method === 'Mobile Money' || pay.method === 'M-Pesa' || pay.method === 'Card';
+      const targetAcc = isBank ? bankAcc : cashAcc;
+      const vNo = `RV-${pay.receiptNumber || pay.id}`;
+      const custName = customers.find(c => sameId(c.id, pay.customerId))?.name || 'Customer';
+
+      list.push({
+        id: `sys_v_repay_${pay.id}_${idx}`,
+        companyId: String(selectedCompanyId),
+        voucherNo: vNo,
+        date: pay.paymentDate || String(pay.createdAt || '').slice(0, 10) || dateToday,
+        type: 'Receipt',
+        narration: `Debt Repayment (${pay.method}) from ${custName} · Order #${pay.soNumber || pay.orderId}${pay.reference ? ` · Ref: ${pay.reference}` : ''}`,
+        entries: [
+          {
+            id: `ent_dr_repay_${pay.id}`,
+            accountId: targetAcc.id,
+            accountName: targetAcc.name,
+            type: 'Debit',
+            amount: amt,
+            notes: `[${targetAcc.code}] Debt repayment received (${pay.method})`
+          },
+          {
+            id: `ent_cr_repay_${pay.id}`,
+            accountId: debtorAcc.id,
+            accountName: debtorAcc.name,
+            type: 'Credit',
+            amount: amt,
+            notes: `[${debtorAcc.code}] Settled AR for ${custName}`
+          }
+        ],
+        totalDebit: amt,
+        totalCredit: amt,
+        createdBy: pay.receivedBy || 'Accounts Receivable',
+        createdAt: pay.createdAt || new Date().toISOString()
+      });
+    });
+
     // 2. Live Purchase Orders -> Purchase Vouchers (PV)
     companyPurchases.forEach((po, idx) => {
-      const total = Number(po.total) || 0;
+      const total = round2(Number(po.total) || 0);
       if (total <= 0) return;
 
       const supp = suppliers.find(s => String(s.id) === String(po.supplierId));
@@ -459,9 +611,24 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       const poNum = po.poNumber || `PO-${po.id}`;
       const vNo = `PV-${poNum}`;
 
+      const repaidLaterForPo = round2(
+        compSupplierPayments
+          .filter(sp => sameId(sp.poId, po.id))
+          .reduce((s, sp) => s + (Number(sp.amount) || 0), 0)
+      );
+      const isCreditTerms = po.paymentTerms === 'Credit / On Account' || po.paymentStatus === 'Credit' || po.paymentStatus === 'Pending' || po.status === 'Pending';
+      const currentPoPaid = typeof po.amountPaid === 'number'
+        ? po.amountPaid
+        : (po.paymentStatus === 'Paid' && po.status !== 'Pending'
+            ? total
+            : (isCreditTerms && po.paymentStatus !== 'Partially Paid' && po.paymentStatus !== 'Partial'
+                ? 0
+                : (Number(po.paidAmount) || 0)));
+      const initialPoPaid = round2(Math.max(0, Math.min(total, currentPoPaid - repaidLaterForPo)));
+      const initialPoUnpaid = round2(Math.max(0, total - initialPoPaid));
+
       const entries: JournalVoucherEntry[] = [];
 
-      // Debit Leg: Stock Asset
       entries.push({
         id: `ent_dr_stock_${po.id}_${idx}`,
         accountId: stockAcc.id,
@@ -471,58 +638,32 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
         notes: `[${stockAcc.code}] Inventory stock receipt from ${supplierName}`
       });
 
-      // Credit Leg: Accounts Payable or Cash / Bank
-      if (po.paymentStatus === 'Credit' || po.paymentStatus === 'Pending' || po.status === 'Pending') {
-        entries.push({
-          id: `ent_cr_ap_${po.id}_${idx}`,
-          accountId: payableAcc.id,
-          accountName: payableAcc.name,
-          type: 'Credit',
-          amount: total,
-          notes: `[${payableAcc.code}] Supplier payable obligation for PO #${poNum} (${supplierName})`
-        });
-      } else if (po.paymentStatus === 'Partial') {
-        const paidPart = Number(po.paidAmount) || (total * 0.5);
-        const unpaidPart = Math.max(0, total - paidPart);
-        const isBank = po.paymentMethod === 'Bank' || po.paymentMethod === 'Mobile Money';
-        const targetPaymentAcc = isBank ? bankAcc : cashAcc;
+      const isBank = po.paymentMethod === 'Bank' || po.paymentMethod === 'Mobile Money' || po.paymentMethod === 'M-Pesa' || po.paymentMethod === 'Card';
+      const targetPaymentAcc = isBank ? bankAcc : cashAcc;
 
-        if (paidPart > 0) {
-          entries.push({
-            id: `ent_cr_paid_${po.id}_${idx}`,
-            accountId: targetPaymentAcc.id,
-            accountName: targetPaymentAcc.name,
-            type: 'Credit',
-            amount: paidPart,
-            notes: `[${targetPaymentAcc.code}] Down payment to ${supplierName}`
-          });
-        }
-        if (unpaidPart > 0) {
-          entries.push({
-            id: `ent_cr_ap_${po.id}_${idx}`,
-            accountId: payableAcc.id,
-            accountName: payableAcc.name,
-            type: 'Credit',
-            amount: unpaidPart,
-            notes: `[${payableAcc.code}] Outstanding supplier credit for PO #${poNum}`
-          });
-        }
-      } else {
-        // Paid in full
-        const isBank = po.paymentMethod === 'Bank' || po.paymentMethod === 'Mobile Money';
-        const targetPaymentAcc = isBank ? bankAcc : cashAcc;
+      if (initialPoPaid > 0.005) {
         entries.push({
           id: `ent_cr_paid_${po.id}_${idx}`,
           accountId: targetPaymentAcc.id,
           accountName: targetPaymentAcc.name,
           type: 'Credit',
-          amount: total,
-          notes: `[${targetPaymentAcc.code}] Payment disbursed for PO #${poNum} to ${supplierName}`
+          amount: initialPoPaid,
+          notes: `[${targetPaymentAcc.code}] Initial disbursement for PO #${poNum} to ${supplierName}`
+        });
+      }
+      if (initialPoUnpaid > 0.005) {
+        entries.push({
+          id: `ent_cr_ap_${po.id}_${idx}`,
+          accountId: payableAcc.id,
+          accountName: payableAcc.name,
+          type: 'Credit',
+          amount: initialPoUnpaid,
+          notes: `[${payableAcc.code}] Outstanding supplier payable for PO #${poNum} (${supplierName})`
         });
       }
 
-      const totalDr = entries.filter(e => e.type === 'Debit').reduce((s, e) => s + e.amount, 0);
-      const totalCr = entries.filter(e => e.type === 'Credit').reduce((s, e) => s + e.amount, 0);
+      const totalDr = round2(entries.filter(e => e.type === 'Debit').reduce((s, e) => s + e.amount, 0));
+      const totalCr = round2(entries.filter(e => e.type === 'Credit').reduce((s, e) => s + e.amount, 0));
 
       list.push({
         id: `sys_v_po_${po.id}`,
@@ -539,9 +680,51 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       });
     });
 
+    // 2b. Supplier Payable Settlements -> Payment Vouchers (SPAY)
+    compSupplierPayments.forEach((sp, idx) => {
+      const amt = round2(Number(sp.amount) || 0);
+      if (amt <= 0) return;
+      const isBank = sp.method === 'Bank' || sp.method === 'M-Pesa' || sp.method === 'Card';
+      const srcAcc = isBank ? bankAcc : cashAcc;
+      const suppName = suppliers.find(s => sameId(s.id, sp.supplierId))?.name || sp.supplierName || 'Supplier';
+      const vNo = `SPAY-${sp.receiptNumber || sp.id}`;
+
+      list.push({
+        id: `sys_v_spay_${sp.id}_${idx}`,
+        companyId: String(selectedCompanyId),
+        voucherNo: vNo,
+        date: sp.paymentDate || String(sp.createdAt || '').slice(0, 10) || dateToday,
+        type: 'Payment',
+        narration: `Supplier Payment (${sp.method}) to ${suppName} · PO #${sp.poNumber || sp.poId}${sp.reference ? ` · Ref: ${sp.reference}` : ''}`,
+        entries: [
+          {
+            id: `ent_dr_spay_${sp.id}`,
+            accountId: payableAcc.id,
+            accountName: payableAcc.name,
+            type: 'Debit',
+            amount: amt,
+            notes: `[${payableAcc.code}] Settled AP for ${suppName}`
+          },
+          {
+            id: `ent_cr_spay_${sp.id}`,
+            accountId: srcAcc.id,
+            accountName: srcAcc.name,
+            type: 'Credit',
+            amount: amt,
+            notes: `[${srcAcc.code}] Supplier payout (${sp.method})`
+          }
+        ],
+        totalDebit: amt,
+        totalCredit: amt,
+        createdBy: sp.paidBy || 'Accounts Payable',
+        createdAt: sp.createdAt || new Date().toISOString()
+      });
+    });
+
     // 3. Live Operating Expenses -> Payment Vouchers (EXP)
     companyExpensesList.forEach((e, idx) => {
-      const amount = Number(e.amount) || 0;
+      if (e.status === 'Rejected') return;
+      const amount = round2(Number(e.amount) || 0);
       if (amount <= 0) return;
 
       const expNum = e.expenseNumber || `EXP-${e.id}`;
@@ -592,15 +775,110 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       });
     });
 
+    // 4. Sales Returns / Credit Notes -> Journal Reversal (CN)
+    compSalesReturns.forEach((ret, idx) => {
+      const amt = round2(Number(ret.totalRefund ?? ret.totalRefundAmount) || 0);
+      if (amt <= 0) return;
+      const origOrder = companySales.find(so => sameId(so.id, ret.orderId));
+      const isWholesale = origOrder?.priceType === 'Wholesale' || origOrder?.orderType === 'Wholesale';
+      const revAcc = isWholesale ? wholesaleSalesAcc : retailSalesAcc;
+      const crAcc = (ret.refundMethod === 'Credit Adjustment' || ret.refundMethod === 'Credit Offset')
+        ? debtorAcc
+        : (ret.refundMethod === 'M-Pesa' || ret.refundMethod === 'Bank' || ret.refundMethod === 'Card')
+          ? bankAcc
+          : cashAcc;
+      const vNo = `CN-${ret.creditNoteNumber || ret.id}`;
+
+      list.push({
+        id: `sys_v_ret_${ret.id}_${idx}`,
+        companyId: String(selectedCompanyId),
+        voucherNo: vNo,
+        date: ret.date || String(ret.createdAt || '').slice(0, 10) || dateToday,
+        type: 'Journal',
+        narration: `Sales Return / Credit Note ${ret.creditNoteNumber} for Order #${ret.soNumber} (${ret.refundMethod})`,
+        entries: [
+          {
+            id: `ent_dr_ret_${ret.id}`,
+            accountId: revAcc.id,
+            accountName: revAcc.name,
+            type: 'Debit',
+            amount: amt,
+            notes: `[${revAcc.code}] Sales return reversal`
+          },
+          {
+            id: `ent_cr_ret_${ret.id}`,
+            accountId: crAcc.id,
+            accountName: crAcc.name,
+            type: 'Credit',
+            amount: amt,
+            notes: `[${crAcc.code}] Refunded via ${ret.refundMethod}`
+          }
+        ],
+        totalDebit: amt,
+        totalCredit: amt,
+        createdBy: ret.processedBy || 'Returns System',
+        createdAt: ret.createdAt || new Date().toISOString()
+      });
+    });
+
+    // 5. Approved Physical Stocktake Adjustments -> Journal Voucher (STK)
+    compApprovedStocktakes.forEach((st, idx) => {
+      const variance = round2(Number(st.totalVarianceValue) || 0);
+      if (Math.abs(variance) <= 0.005) return;
+      const absAmt = round2(Math.abs(variance));
+      const isShrinkage = variance < 0;
+      const vNo = `STK-${st.sessionNumber || st.id}`;
+
+      list.push({
+        id: `sys_v_stk_${st.id}_${idx}`,
+        companyId: String(selectedCompanyId),
+        voucherNo: vNo,
+        date: st.date || String(st.approvedAt || st.createdAt || '').slice(0, 10) || dateToday,
+        type: 'Journal',
+        narration: `Stocktake Variance Adjustment #${st.sessionNumber} (${isShrinkage ? 'Shrinkage / Loss' : 'Surplus'})`,
+        entries: [
+          {
+            id: `ent_dr_stk_${st.id}`,
+            accountId: isShrinkage ? generalExpAcc.id : stockAcc.id,
+            accountName: isShrinkage ? generalExpAcc.name : stockAcc.name,
+            type: 'Debit',
+            amount: absAmt,
+            notes: isShrinkage
+              ? `[${generalExpAcc.code}] Inventory shrinkage write-off`
+              : `[${stockAcc.code}] Inventory surplus adjustment`
+          },
+          {
+            id: `ent_cr_stk_${st.id}`,
+            accountId: isShrinkage ? stockAcc.id : generalExpAcc.id,
+            accountName: isShrinkage ? stockAcc.name : generalExpAcc.name,
+            type: 'Credit',
+            amount: absAmt,
+            notes: isShrinkage
+              ? `[${stockAcc.code}] Inventory reduced from stocktake`
+              : `[${generalExpAcc.code}] Inventory surplus credit`
+          }
+        ],
+        totalDebit: absAmt,
+        totalCredit: absAmt,
+        createdBy: st.approvedBy || 'Stocktake Audit',
+        createdAt: st.approvedAt || st.createdAt || new Date().toISOString()
+      });
+    });
+
     return list;
   }, [
     companySales,
     companyPurchases,
     companyExpensesList,
+    orderPayments,
+    supplierPayments,
+    salesReturns,
+    stocktakes,
     accounts,
     customers,
     suppliers,
-    selectedCompanyId
+    selectedCompanyId,
+    isCompanyMatch
   ]);
 
   // Combined Vouchers strictly matching active company:
@@ -719,6 +997,113 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
     };
   }, [accounts, vouchers]);
 
+  // --- BALANCE SHEET & CASH FLOW STATEMENT COMPUTATION ---
+  const financialStatements = useMemo(() => {
+    const assets: Array<{ code: string; name: string; category: string; amount: number }> = [];
+    const liabilities: Array<{ code: string; name: string; category: string; amount: number }> = [];
+    const equities: Array<{ code: string; name: string; category: string; amount: number }> = [];
+
+    let totalAssets = 0;
+    let totalLiabilities = 0;
+    let totalBaseEquity = 0;
+    let totalIncome = 0;
+    let totalExpense = 0;
+
+    accounts.forEach(acc => {
+      const b = accountBalances.balances[acc.id] || { netDebit: 0, netCredit: 0 };
+      if (acc.type === 'Asset') {
+        const val = round2(b.netDebit - b.netCredit);
+        assets.push({ code: acc.code, name: acc.name, category: acc.category, amount: val });
+        totalAssets = round2(totalAssets + val);
+      } else if (acc.type === 'Liability') {
+        const val = round2(b.netCredit - b.netDebit);
+        liabilities.push({ code: acc.code, name: acc.name, category: acc.category, amount: val });
+        totalLiabilities = round2(totalLiabilities + val);
+      } else if (acc.type === 'Equity') {
+        const val = round2(b.netCredit - b.netDebit);
+        equities.push({ code: acc.code, name: acc.name, category: acc.category, amount: val });
+        totalBaseEquity = round2(totalBaseEquity + val);
+      } else if (acc.type === 'Income') {
+        totalIncome = round2(totalIncome + (b.netCredit - b.netDebit));
+      } else if (acc.type === 'Expense') {
+        totalExpense = round2(totalExpense + (b.netDebit - b.netCredit));
+      }
+    });
+
+    const netProfit = round2(totalIncome - totalExpense);
+    const totalEquityWithProfit = round2(totalBaseEquity + netProfit);
+    const totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquityWithProfit);
+    const bsDiff = round2(Math.abs(totalAssets - totalLiabilitiesAndEquity));
+
+    // Direct Cash Flow Statement across Liquid Cash (1010) and Bank/Mobile Money (1020)
+    const cashAccIds = new Set(
+      accounts.filter(a => a.code === '1010' || a.code === '1020' || /cash|bank|mobile/i.test(a.name)).map(a => a.id)
+    );
+    const openingCashBalance = round2(
+      accounts.filter(a => cashAccIds.has(a.id)).reduce((s, a) => s + (Number(a.openingBalance) || 0), 0)
+    );
+
+    let cashFromSales = 0;
+    let cashFromDebtors = 0;
+    let cashToSuppliers = 0;
+    let cashForExpenses = 0;
+    let cashOtherIn = 0;
+    let cashOtherOut = 0;
+
+    vouchers.forEach(v => {
+      v.entries.forEach(e => {
+        if (!cashAccIds.has(e.accountId)) return;
+        const amt = Number(e.amount) || 0;
+        if (e.type === 'Debit') {
+          if (v.type === 'Sales') cashFromSales = round2(cashFromSales + amt);
+          else if (v.type === 'Receipt') cashFromDebtors = round2(cashFromDebtors + amt);
+          else cashOtherIn = round2(cashOtherIn + amt);
+        } else {
+          if (v.type === 'Purchase') cashToSuppliers = round2(cashToSuppliers + amt);
+          else if (v.type === 'Payment' && String(v.voucherNo || '').startsWith('SPAY-')) {
+            cashToSuppliers = round2(cashToSuppliers + amt);
+          } else if (v.type === 'Payment') {
+            cashForExpenses = round2(cashForExpenses + amt);
+          } else {
+            cashOtherOut = round2(cashOtherOut + amt);
+          }
+        }
+      });
+    });
+
+    const totalCashInflows = round2(cashFromSales + cashFromDebtors + cashOtherIn);
+    const totalCashOutflows = round2(cashToSuppliers + cashForExpenses + cashOtherOut);
+    const netCashChange = round2(totalCashInflows - totalCashOutflows);
+    const closingCashBalance = round2(openingCashBalance + netCashChange);
+
+    return {
+      assets,
+      liabilities,
+      equities,
+      totalAssets,
+      totalLiabilities,
+      totalBaseEquity,
+      totalIncome,
+      totalExpense,
+      netProfit,
+      totalEquityWithProfit,
+      totalLiabilitiesAndEquity,
+      bsBalanced: bsDiff < 0.05,
+      bsDiff,
+      openingCashBalance,
+      cashFromSales,
+      cashFromDebtors,
+      cashToSuppliers,
+      cashForExpenses,
+      cashOtherIn,
+      cashOtherOut,
+      totalCashInflows,
+      totalCashOutflows,
+      netCashChange,
+      closingCashBalance
+    };
+  }, [accounts, accountBalances, vouchers]);
+
   // Selected ledger transactions
   const selectedLedgerEntries = useMemo(() => {
     if (!selectedAccountId) return [];
@@ -833,6 +1218,10 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
 
   const handleStartEditVoucher = (v: JournalVoucher) => {
     if (!isCompanyAdmin) return;
+    if (isDateInLockedFiscalPeriod(v.date, selectedCompanyId, settings?.lockedFiscalPeriods)) {
+      toast.error(`Fiscal period ${v.date.slice(0, 7)} is locked. Unlock it first to edit this voucher.`);
+      return;
+    }
     setEditingVoucher(v);
     setVoucherForm({
       voucherNo: v.voucherNo,
@@ -853,6 +1242,11 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
 
   const handleConfirmDeleteVoucher = () => {
     if (!isCompanyAdmin || !voucherToDelete) return;
+    if (isDateInLockedFiscalPeriod(voucherToDelete.date, selectedCompanyId, settings?.lockedFiscalPeriods)) {
+      toast.error(`Fiscal period ${voucherToDelete.date.slice(0, 7)} is locked. Cannot delete locked voucher.`);
+      setVoucherToDelete(null);
+      return;
+    }
     const nextCurrentCompanyVouchers = vouchers.filter(v => v.id !== voucherToDelete.id);
     persistVouchers(nextCurrentCompanyVouchers);
     setSyncStatus(`Voucher #${voucherToDelete.voucherNo} was deleted.`);
@@ -866,11 +1260,19 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   const handleSaveVoucher = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isCompanyAdmin) {
-      alert('Action unauthorized: Only company administrators can post or edit journal vouchers.');
+      toast.error('Action unauthorized: Only company administrators can post or edit journal vouchers.');
+      return;
+    }
+    if (isDateInLockedFiscalPeriod(voucherForm.date, selectedCompanyId, settings?.lockedFiscalPeriods)) {
+      toast.error(`Fiscal period ${voucherForm.date.slice(0, 7)} is locked. Postings into locked months are blocked.`);
+      return;
+    }
+    if (editingVoucher && isDateInLockedFiscalPeriod(editingVoucher.date, selectedCompanyId, settings?.lockedFiscalPeriods)) {
+      toast.error(`Original fiscal period ${editingVoucher.date.slice(0, 7)} is locked.`);
       return;
     }
     if (!voucherTotals.isBalanced) {
-      alert('Cannot post voucher: Total Debits must strictly equal Total Credits (Double-Entry Invariant).');
+      toast.warning('Cannot post voucher: Total Debits must strictly equal Total Credits (Double-Entry Invariant).');
       return;
     }
 
@@ -959,7 +1361,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
 
   const handleStartEditAccount = (acc: AccountingAccount) => {
     if (!canManageCOA) {
-      alert('Action unauthorized: Branch Administrators cannot modify accounts in the Chart of Accounts.');
+      toast.error('Action unauthorized: Branch Administrators cannot modify accounts in the Chart of Accounts.');
       return;
     }
     setEditingAccount(acc);
@@ -976,7 +1378,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
 
   const handleConfirmDeleteAccount = () => {
     if (!canManageCOA || !accountToDelete) {
-      alert('Action unauthorized: Branch Administrators cannot delete accounts from the Chart of Accounts.');
+      toast.error('Action unauthorized: Branch Administrators cannot delete accounts from the Chart of Accounts.');
       return;
     }
     const hasLinkedVouchers = vouchers.some(v => v.entries.some(e => String(e.accountId) === String(accountToDelete.id)));
@@ -995,7 +1397,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   const handleSaveAccount = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageCOA) {
-      alert('Action unauthorized: Branch Administrators cannot create or edit accounts in the Chart of Accounts.');
+      toast.error('Action unauthorized: Branch Administrators cannot create or edit accounts in the Chart of Accounts.');
       return;
     }
     if (!newAccountForm.name.trim() || !newAccountForm.code.trim()) return;
@@ -1023,7 +1425,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
     } else {
       const existingCode = accounts.some(a => a.code.toLowerCase() === newAccountForm.code.trim().toLowerCase());
       if (existingCode) {
-        alert(`Account code '${newAccountForm.code.trim()}' is already in use by another account in this company.`);
+        toast.warning(`Account code '${newAccountForm.code.trim()}' is already in use by another account in this company.`);
         return;
       }
       const newAcc: AccountingAccount = {
@@ -1058,7 +1460,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
   // Synchronize and persist all current double-entry vouchers for this company
   const handleSyncCompanyTransactions = () => {
     if (!isCompanyAdmin) {
-      alert('Action unauthorized: Only company administrators can persist or sync vouchers.');
+      toast.error('Action unauthorized: Only company administrators can persist or sync vouchers.');
       return;
     }
     persistVouchers(vouchers);
@@ -1130,7 +1532,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
             <button
               onClick={() => {
                 if (!isCompanyAdmin) {
-                  alert('Action unauthorized: Only company administrators can auto-sync vouchers.');
+                  toast.error('Action unauthorized: Only company administrators can auto-sync vouchers.');
                   return;
                 }
                 handleSyncCompanyTransactions();
@@ -1148,8 +1550,8 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
             </button>
             <button
               onClick={() => {
-                if (!isCompanyAdmin) {
-                  alert('Action unauthorized: Only company administrators can create account heads.');
+                if (!canManageCOA) {
+                  toast.error('Action unauthorized: Only company administrators can create account heads.');
                   return;
                 }
                 setEditingAccount(null);
@@ -1163,13 +1565,13 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
                 });
                 setShowAccountModal(true);
               }}
-              disabled={!isCompanyAdmin}
+              disabled={!canManageCOA}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
-                isCompanyAdmin
+                canManageCOA
                   ? 'bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 cursor-pointer'
                   : 'bg-slate-100 dark:bg-zinc-800/50 text-slate-400 dark:text-zinc-500 cursor-not-allowed opacity-60'
               }`}
-              title={isCompanyAdmin ? "Create a new ledger account head" : "Only company administrators can create account heads"}
+              title={canManageCOA ? "Create a new ledger account head" : "Only company administrators can create account heads"}
             >
               <Plus className="w-4 h-4" />
               New Account Head
@@ -1177,7 +1579,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
             <button
               onClick={() => {
                 if (!isCompanyAdmin) {
-                  alert('Action unauthorized: Only company administrators can post journal vouchers.');
+                  toast.error('Action unauthorized: Only company administrators can post journal vouchers.');
                   return;
                 }
                 setEditingVoucher(null);
@@ -1195,6 +1597,64 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
               Post Journal Voucher
             </button>
           </div>
+        </div>
+
+        {/* Fiscal Period Lock Control Bar */}
+        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-zinc-300">
+              <Lock className="w-3.5 h-3.5 text-amber-600" />
+              Locked Fiscal Periods:
+            </span>
+            {lockedFiscalMonths.length === 0 ? (
+              <span className="text-[11px] text-slate-400 italic">None locked</span>
+            ) : (
+              lockedFiscalMonths.map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={!canManageCOA}
+                  onClick={() => handleToggleFiscalPeriodLock(m)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[11px] font-mono font-bold hover:bg-amber-100 disabled:opacity-60"
+                  title={canManageCOA ? `Click to unlock ${m}` : `Period ${m} locked by Company Admin`}
+                >
+                  <Lock className="w-3 h-3" />
+                  {m}
+                  {canManageCOA && <X className="w-3 h-3 ml-0.5" />}
+                </button>
+              ))
+            )}
+          </div>
+          {canManageCOA && onUpdateSettings && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="month"
+                aria-label="Fiscal period month"
+                value={periodMonthInput}
+                onChange={(e) => setPeriodMonthInput(e.target.value)}
+                className="px-2 py-1 border rounded-lg text-xs font-mono bg-white dark:bg-zinc-800 text-slate-800 dark:text-zinc-200"
+              />
+              <button
+                type="button"
+                onClick={() => handleToggleFiscalPeriodLock(periodMonthInput)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer ${
+                  lockedFiscalMonths.includes(periodMonthInput)
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-amber-600 hover:bg-amber-700 text-white'
+                }`}
+              >
+                {lockedFiscalMonths.includes(periodMonthInput) ? (
+                  <>
+                    <Unlock className="w-3 h-3" /> Unlock Month
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3 h-3" /> Lock Month
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Sync notification banner */}
@@ -1251,7 +1711,7 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-zinc-800 rounded-xl border border-slate-200 dark:border-zinc-700 w-fit">
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-zinc-800 rounded-xl border border-slate-200 dark:border-zinc-700 w-fit flex-wrap">
         <button
           onClick={() => setActiveTab('trial_balance')}
           className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${
@@ -1262,6 +1722,17 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
         >
           <Scale className="w-4 h-4" />
           Trial Balance
+        </button>
+        <button
+          onClick={() => setActiveTab('balance_sheet')}
+          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${
+            activeTab === 'balance_sheet'
+              ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-2xs'
+              : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          Balance Sheet & Cash Flow
         </button>
         <button
           onClick={() => setActiveTab('vouchers')}
@@ -1380,6 +1851,221 @@ export const AccountingTally: React.FC<AccountingTallyProps> = ({
                 </tr>
               </tfoot>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1B: BALANCE SHEET & CASH FLOW */}
+      {activeTab === 'balance_sheet' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+              <span className="text-[11px] font-semibold text-slate-500 block">Total Assets</span>
+              <span className="text-base font-black font-mono text-indigo-700 dark:text-indigo-400">
+                {fmt(financialStatements.totalAssets)}
+              </span>
+            </div>
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+              <span className="text-[11px] font-semibold text-slate-500 block">Liabilities + Equity</span>
+              <span className="text-base font-black font-mono text-slate-900 dark:text-white">
+                {fmt(financialStatements.totalLiabilitiesAndEquity)}
+              </span>
+            </div>
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+              <span className="text-[11px] font-semibold text-slate-500 block">Net Profit (Period)</span>
+              <span className={`text-base font-black font-mono ${financialStatements.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                {fmt(financialStatements.netProfit)}
+              </span>
+            </div>
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+              <span className="text-[11px] font-semibold text-slate-500 block">Closing Liquid Cash & Bank</span>
+              <span className="text-base font-black font-mono text-emerald-700 dark:text-emerald-400">
+                {fmt(financialStatements.closingCashBalance)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Balance Sheet Card */}
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-2xs overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    Statement of Financial Position (Balance Sheet)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Live Assets = Liabilities + Owner&apos;s Equity &amp; Retained Earnings
+                  </p>
+                </div>
+                <span className={`px-2 py-1 rounded text-[11px] font-bold ${
+                  financialStatements.bsBalanced ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                }`}>
+                  {financialStatements.bsBalanced ? 'Balanced' : `Diff: ${fmt(financialStatements.bsDiff)}`}
+                </span>
+              </div>
+              <div className="p-4 space-y-4 text-xs">
+                <div>
+                  <div className="font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400 text-[11px] mb-2 border-b pb-1">
+                    Assets
+                  </div>
+                  <div className="space-y-1.5">
+                    {financialStatements.assets.map(a => (
+                      <div key={a.code} className="flex items-center justify-between">
+                        <span className="text-slate-700 dark:text-zinc-300">{a.code} · {a.name}</span>
+                        <span className="font-mono font-bold tabular-nums">{fmt(a.amount)}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between pt-1.5 border-t font-bold text-slate-900 dark:text-white">
+                      <span>Total Assets</span>
+                      <span className="font-mono">{fmt(financialStatements.totalAssets)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 text-[11px] mb-2 border-b pb-1">
+                    Liabilities
+                  </div>
+                  <div className="space-y-1.5">
+                    {financialStatements.liabilities.map(l => (
+                      <div key={l.code} className="flex items-center justify-between">
+                        <span className="text-slate-700 dark:text-zinc-300">{l.code} · {l.name}</span>
+                        <span className="font-mono font-bold tabular-nums">{fmt(l.amount)}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between pt-1.5 border-t font-bold">
+                      <span>Total Liabilities</span>
+                      <span className="font-mono">{fmt(financialStatements.totalLiabilities)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold uppercase tracking-wider text-purple-700 dark:text-purple-400 text-[11px] mb-2 border-b pb-1">
+                    Equity &amp; Current Earnings
+                  </div>
+                  <div className="space-y-1.5">
+                    {financialStatements.equities.map(eq => (
+                      <div key={eq.code} className="flex items-center justify-between">
+                        <span className="text-slate-700 dark:text-zinc-300">{eq.code} · {eq.name}</span>
+                        <span className="font-mono font-bold tabular-nums">{fmt(eq.amount)}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-700 dark:text-zinc-300">Current Period Net Profit (Revenue − Expenses)</span>
+                      <span className={`font-mono font-bold tabular-nums ${financialStatements.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {fmt(financialStatements.netProfit)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1.5 border-t font-bold text-slate-900 dark:text-white">
+                      <span>Total Liabilities + Equity</span>
+                      <span className="font-mono">{fmt(financialStatements.totalLiabilitiesAndEquity)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 text-[11px] text-slate-600 dark:text-zinc-300 space-y-1">
+                  <div className="flex justify-between">
+                    <span>Subledger Active AR (Debtors)</span>
+                    <span className="font-mono font-bold">{fmt(totalReceivables)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Subledger Active AP (Suppliers)</span>
+                    <span className="font-mono font-bold">{fmt(totalPayables)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Physical Stock Valuation (at Cost)</span>
+                    <span className="font-mono font-bold">{fmt(companyInventoryValuation)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Cash Flow Card */}
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-2xs overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    Cash &amp; Bank Flow Statement (Direct)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Real cash, mobile money &amp; bank inflows vs outflows
+                  </p>
+                </div>
+                <button
+                  onClick={() => window.print()}
+                  className="px-3 py-1.5 border rounded-lg text-xs font-semibold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+              </div>
+              <div className="p-4 space-y-4 text-xs">
+                <div className="flex items-center justify-between p-3 rounded-lg bg-slate-50 dark:bg-zinc-800/50 border">
+                  <span className="font-semibold text-slate-600 dark:text-zinc-300">Opening Cash &amp; Bank Balance</span>
+                  <span className="font-mono font-bold">{fmt(financialStatements.openingCashBalance)}</span>
+                </div>
+
+                <div>
+                  <div className="font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 text-[11px] mb-2 flex items-center gap-1">
+                    <ArrowDownLeft className="w-3.5 h-3.5" /> Cash Inflows
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between">
+                      <span>Cash / Bank / M-Pesa Sales Receipts</span>
+                      <span className="font-mono font-bold text-emerald-700">{fmt(financialStatements.cashFromSales)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Customer Debt Repayments Collected</span>
+                      <span className="font-mono font-bold text-emerald-700">{fmt(financialStatements.cashFromDebtors)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Other Journal / Capital Cash Receipts</span>
+                      <span className="font-mono font-bold text-emerald-700">{fmt(financialStatements.cashOtherIn)}</span>
+                    </div>
+                    <div className="flex justify-between pt-1.5 border-t font-bold">
+                      <span>Total Inflows</span>
+                      <span className="font-mono text-emerald-700">+{fmt(financialStatements.totalCashInflows)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400 text-[11px] mb-2 flex items-center gap-1">
+                    <ArrowUpRight className="w-3.5 h-3.5" /> Cash Outflows
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between">
+                      <span>Supplier Purchases &amp; Payables Settled</span>
+                      <span className="font-mono font-bold text-rose-700">{fmt(financialStatements.cashToSuppliers)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Operating Expenses Paid</span>
+                      <span className="font-mono font-bold text-rose-700">{fmt(financialStatements.cashForExpenses)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Sales Refunds &amp; Other Cash Outflows</span>
+                      <span className="font-mono font-bold text-rose-700">{fmt(financialStatements.cashOtherOut)}</span>
+                    </div>
+                    <div className="flex justify-between pt-1.5 border-t font-bold">
+                      <span>Total Outflows</span>
+                      <span className="font-mono text-rose-700">-{fmt(financialStatements.totalCashOutflows)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1">
+                  <div className="flex justify-between font-bold text-slate-700 dark:text-zinc-200">
+                    <span>Net Cash Flow Movement</span>
+                    <span className="font-mono">{fmt(financialStatements.netCashChange)}</span>
+                  </div>
+                  <div className="flex justify-between text-sm font-black text-emerald-800 dark:text-emerald-300">
+                    <span>Closing Cash &amp; Bank Balance</span>
+                    <span className="font-mono">{fmt(financialStatements.closingCashBalance)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

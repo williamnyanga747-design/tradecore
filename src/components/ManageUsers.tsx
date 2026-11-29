@@ -10,6 +10,9 @@ import { apiChangePassword, apiDeleteUser, apiUpsertUser } from '../utils/api';
 import { defaultUsers } from '../initialData';
 import { sameId, sv } from '../utils/idUtils';
 import { safeLower } from '../utils/stateHelpers';
+import { hashSupervisorPin } from '../utils/pinOverrideHelper';
+import { getRoleDisplayLabel } from '../utils/rbacHelper';
+import { dispatchPushEventToServer } from '../utils/webPushClient';
 
 interface ManageUsersProps {
   currentPage: string;
@@ -74,6 +77,7 @@ export default function ManageUsers({
         : (userCoId != null ? String(userCoId) : null));
 
   const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [managerPinDraft, setManagerPinDraft] = useState('');
   const [selectedStaffId, setSelectedStaffId] = useState<number | null>(null);
   const [selectedStaffPages, setSelectedStaffPages] = useState<string[]>([]);
   const [lastSyncedStaffId, setLastSyncedStaffId] = useState<number | null>(null);
@@ -187,12 +191,17 @@ export default function ManageUsers({
       title: t('Core Operational Panels'),
       items: [
         { id: 'dashboard', name: t('Dashboard') },
+        { id: 'branch-overview', name: t('Branch Command') },
         { id: 'stock-items', name: t('Stock Items') },
+        { id: 'quotations', name: t('Quotations / Proforma') },
         { id: 'purchase-order', name: t('Purchase Orders') },
         { id: 'sales-order', name: t('Sales Orders') },
+        { id: 'sales-returns', name: t('Returns & Credit Notes') },
+        { id: 'stocktake', name: t('Physical Stocktake') },
         { id: 'expenses', name: t('Expenses') },
         { id: 'receipts', name: t('Receipts') },
         { id: 'accounting', name: t('Accounting (Tally)') },
+        { id: 'manufacturing', name: t('Manufacturing') },
         { id: 'ai-copilot', name: t('AI Stock Copilot') },
       ]
     },
@@ -348,7 +357,8 @@ export default function ManageUsers({
     const roles = ['Admin', 'Store Admin', 'Branch Administrator', 'Retailer', 'Wholesaler'];
     const updatedPermissions: Record<string, string[]> = {
       'Super Admin': [
-        'dashboard', 'stock-items', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+        'dashboard', 'branch-overview', 'stock-items', 'quotations', 'purchase-order', 'sales-order', 'sales-returns', 'stocktake',
+        'expenses', 'receipts', 'accounting', 'tally', 'manufacturing', 'ai-copilot',
         'companies', 'branches', 'stores', 'customers', 'suppliers', 'categories', 'taxes', 'data-recovery', 'exchange-rate',
         'import-stock', 'import-customers', 'import-suppliers',
         'report-transaction', 'report-financial', 'report-daily', 'report-monthly', 'report-sales', 'report-purchase',
@@ -459,6 +469,13 @@ export default function ManageUsers({
       toast.error(t('Password is required for new users.'));
       return;
     }
+    if (managerPinDraft.trim() !== '') {
+      if (!/^\d{4,6}$/.test(managerPinDraft.trim())) {
+        toast.error(t('Supervisor Approval PIN must be 4 to 6 numeric digits.'));
+        return;
+      }
+      data.managerPin = hashSupervisorPin(managerPinDraft.trim());
+    }
 
     if (data.id) {
       // Edit
@@ -493,6 +510,24 @@ export default function ManageUsers({
       // scope-guard logs them straight back out.
       const remoteCreateOk = await apiUpsertUser(newUser);
       if (!remoteCreateOk) console.warn('[ManageUsers] apiUpsertUser (create) failed — user kept local, next sync retries');
+      const targetCompany = companies.find(c => sameId(c.id, newUser.companyId));
+      const targetBranch = branches.find(b => sameId(b.id, newUser.branchId));
+      const targetStore = stores.find(s => sameId(s.id, newUser.storeId));
+      void dispatchPushEventToServer({
+        type: 'user_added',
+        title: `New User: ${newUser.name || newUser.username}`,
+        body: `${newUser.name || newUser.username} added as ${newUser.role}${targetCompany ? ` in ${targetCompany.name}` : ''}`,
+        companyId: newUser.companyId ?? currentCompanyId ?? null,
+        branchId: newUser.branchId ?? null,
+        storeId: newUser.storeId ?? null,
+        companyName: targetCompany?.name,
+        branchName: targetBranch?.name,
+        storeName: targetStore?.name,
+        newUserRole: newUser.role,
+        actorUserId: currentUser?.id ?? null,
+        relatedId: String(newUser.id),
+        relatedPage: 'user-info',
+      });
       logAction('Added User', `Registered platform account: ${data.username}`);
       toast.success(t('User saved'));
     }
@@ -520,7 +555,9 @@ export default function ManageUsers({
     if (auditStaffFilter !== 'All') {
       logs = logs.filter(l => l.username === auditStaffFilter);
     }
-    const auditOperators = Array.from(new Set(logs.map(l => l.username))).sort();
+    const auditOperators = Array.from(
+      new Set(logs.map(l => l.username).filter((u): u is string => typeof u === 'string' && u.trim() !== ''))
+    ).sort();
     const allLogsShownSelected = logs.length > 0 && logs.every(l => selectedAuditIds.includes(l.id));
 
     const toggleAuditSelection = (id: string) => {
@@ -565,7 +602,7 @@ export default function ManageUsers({
               <p className="text-xs text-gray-500 mt-1">{t('Admins and Super Admins can create and reset operator credentials below. Super Admin edits of existing accounts are limited to blocking and deleting; only the Global Super Admin modifies core accounts.')}</p>
             </div>
             <button
-              onClick={() => { setShowModalPassword(false); setEditingUser({
+              onClick={() => { setShowModalPassword(false); setManagerPinDraft(''); setEditingUser({
                 id: 0,
                 username: '',
                 password: '',
@@ -601,11 +638,11 @@ export default function ManageUsers({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 text-gray-700 font-medium">
-                {usersToRender.map(u => {
+                {usersToRender.map((u, uIdx) => {
                   const isBlocked = u.status === 'Blocked';
 
                   return (
-                    <tr key={u.id} className="hover:bg-gray-50/50">
+                    <tr key={u.id != null ? `mu-user-${u.id}-${uIdx}` : `mu-user-idx-${uIdx}`} className="hover:bg-gray-50/50">
                       <td className="px-4 py-3 font-bold text-gray-900">{u.name}</td>
                       <td className="px-4 py-3 font-mono font-bold text-gray-500">{u.username}</td>
                       <td className="px-4 py-3">
@@ -616,7 +653,7 @@ export default function ManageUsers({
                           u.role === 'Super Admin' ? 'bg-purple-100 text-purple-800' :
                           'bg-amber-100 text-amber-800'
                         }`}>
-                          {t(u.role)}
+                          {t(getRoleDisplayLabel(u.role))}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-xs text-gray-500">{getCompanyName(u.companyId)}</td>
@@ -666,7 +703,7 @@ export default function ManageUsers({
                           )}
                           {!isRestrictedSuperAdmin && (
                             <button
-                              onClick={() => { setShowModalPassword(false); setEditingUser({
+                              onClick={() => { setShowModalPassword(false); setManagerPinDraft(''); setEditingUser({
                                 ...u,
                                 allowedPages: u.allowedPages && u.allowedPages.length > 0 ? u.allowedPages : (rolePermissions[u.role] || [])
                               }); }}
@@ -720,9 +757,9 @@ export default function ManageUsers({
                 onChange={e => setAuditStaffFilter(e.target.value)}
                 className="px-3 py-2 border border-gray-200 bg-white rounded-lg text-xs font-semibold outline-none"
               >
-                <option value="All">{t('All Operators')}</option>
-                {auditOperators.map(op => (
-                  <option key={op} value={op}>@{op}</option>
+                <option key="__audit_all__" value="All">{t('All Operators')}</option>
+                {auditOperators.map((op, opIdx) => (
+                  <option key={`audit-op-${op}-${opIdx}`} value={op}>@{op}</option>
                 ))}
               </select>
             </div>
@@ -767,8 +804,8 @@ export default function ManageUsers({
                 </tr>
               </thead>
               <tbody className="divide-y text-gray-700 font-medium">
-                {logs.map(l => (
-                  <tr key={l.id} className={`hover:bg-gray-50/50 ${selectedAuditIds.includes(l.id) ? 'bg-brand/5' : ''}`}>
+                {logs.map((l, lIdx) => (
+                  <tr key={l.id != null ? `mu-log-${l.id}-${lIdx}` : `mu-log-idx-${lIdx}`} className={`hover:bg-gray-50/50 ${selectedAuditIds.includes(l.id) ? 'bg-brand/5' : ''}`}>
                     <td className="p-3">
                       <input
                         type="checkbox"
@@ -961,11 +998,11 @@ export default function ManageUsers({
                   <span className="text-xs font-bold text-gray-700 uppercase tracking-wider">{t('Operator Directory')}</span>
                 </div>
                 <div className="divide-y max-h-[500px] overflow-y-auto scrollbar-thin">
-                  {staffToRender.map(s => {
+                  {staffToRender.map((s, sIdx) => {
                     const isSelected = s.id === activeStaffId;
                     return (
                       <button
-                        key={s.id}
+                        key={s.id != null ? `mu-staff-${s.id}-${sIdx}` : `mu-staff-idx-${sIdx}`}
                         type="button"
                         onClick={() => handleSelectStaff(s)}
                         className={`w-full text-left p-3.5 transition flex flex-col gap-1 outline-none ${
@@ -1104,7 +1141,9 @@ export default function ManageUsers({
           }
 
           // Find unique operators for dropdown lists
-          const uniqueOperators = Array.from(new Set(auditTrails.map(l => l.username)));
+          const uniqueOperators = Array.from(
+            new Set(auditTrails.map(l => l.username).filter((u): u is string => typeof u === 'string' && u.trim() !== ''))
+          );
 
           const handleExportTelemetryCSV = () => {
             const headers = ['Timestamp', 'Operator', 'Role', 'Action Performed', 'Details'];
@@ -1189,9 +1228,9 @@ export default function ManageUsers({
                     onChange={e => setTelemetryUser(e.target.value)}
                     className="w-full px-3 py-2 border border-gray-200 bg-white rounded-lg text-xs font-semibold outline-none"
                   >
-                    <option value="All">{t('All Operators')}</option>
-                    {uniqueOperators.map(op => (
-                      <option key={op} value={op}>@{op}</option>
+                    <option key="__tel_all__" value="All">{t('All Operators')}</option>
+                    {uniqueOperators.map((op, opIdx) => (
+                      <option key={`tel-op-${op}-${opIdx}`} value={op}>@{op}</option>
                     ))}
                   </select>
                 </div>
@@ -1211,10 +1250,10 @@ export default function ManageUsers({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 font-semibold text-gray-700 bg-white">
-                    {telemetryLogs.map(l => {
+                    {telemetryLogs.map((l, lIdx) => {
                       const isDestructive = safeLower(l.action).includes('delete') || safeLower(l.action).includes('block') || safeLower(l.action).includes('revoke');
                       return (
-                        <tr key={l.id} className="hover:bg-gray-50/50 transition">
+                        <tr key={l.id != null ? `mu-tel-${l.id}-${lIdx}` : `mu-tel-idx-${lIdx}`} className="hover:bg-gray-50/50 transition">
                           <td className="px-4 py-3 text-gray-400 font-mono text-[10px] whitespace-nowrap">{l.timestamp}</td>
                           <td className="px-4 py-3 font-bold text-gray-900">
                             <span className="font-mono">@{l.username}</span>
@@ -1523,8 +1562,8 @@ export default function ManageUsers({
                   }}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:border-brand bg-white font-semibold"
                 >
-                  {roleOpts.map(r => (
-                    <option key={r} value={r}>{t(r)}</option>
+                  {roleOpts.map((r, rIdx) => (
+                    <option key={`role-opt-${r}-${rIdx}`} value={r}>{t(getRoleDisplayLabel(r))}</option>
                   ))}
                 </select>
               </div>
@@ -1537,9 +1576,9 @@ export default function ManageUsers({
                     onChange={(e) => setEditingUser({ ...editingUser, companyId: e.target.value ? sv(e.target.value) : null })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:border-brand bg-white font-semibold"
                   >
-                    <option value="">{t('Global / All')}</option>
-                    {companies.filter(c => !c.isDeleted).map(c => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
+                    <option key="__co_global__" value="">{t('Global / All')}</option>
+                    {companies.filter(c => c && !c.isDeleted).map((c, cIdx) => (
+                      <option key={c.id != null ? `mu-co-${String(c.id)}-${cIdx}` : `mu-co-idx-${cIdx}`} value={c.id ?? ''}>{c.name}</option>
                     ))}
                   </select>
                 </div>
@@ -1597,7 +1636,7 @@ export default function ManageUsers({
 
                 {filteredBranches.length > 0 && (
                   <div className="border border-gray-200 rounded-lg p-2.5 max-h-36 overflow-y-auto space-y-1.5 bg-gray-50/50 mb-2">
-                    {filteredBranches.map(b => {
+                    {filteredBranches.map((b, bIdx) => {
                       const selectedIds: string[] = [
                         ...((editingUser as any).assignedBranchIds || []),
                         ...((editingUser as any).branchIds || []),
@@ -1606,7 +1645,7 @@ export default function ManageUsers({
                       const isChecked = selectedIds.some(sid => sameId(sid, b.id));
 
                       return (
-                        <label key={b.id} className="flex items-center gap-2 text-xs text-gray-700 hover:text-gray-900 cursor-pointer font-medium p-1 rounded hover:bg-white transition">
+                        <label key={b.id != null ? `mu-brchk-${sv(b.id)}-${bIdx}` : `mu-brchk-idx-${bIdx}`} className="flex items-center gap-2 text-xs text-gray-700 hover:text-gray-900 cursor-pointer font-medium p-1 rounded hover:bg-white transition">
                           <input
                             type="checkbox"
                             checked={isChecked}
@@ -1660,9 +1699,9 @@ export default function ManageUsers({
                     }}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:border-brand bg-white font-semibold"
                   >
-                    <option value="None">{t('None (Global / All Branches)')}</option>
-                    {filteredBranches.map(b => (
-                      <option key={b.id} value={sv(b.id)}>{b.name}</option>
+                    <option key="__br_none__" value="None">{t('None (Global / All Branches)')}</option>
+                    {filteredBranches.map((b, bIdx) => (
+                      <option key={b.id != null ? `mu-br-${sv(b.id)}-${bIdx}` : `mu-br-idx-${bIdx}`} value={sv(b.id)}>{b.name}</option>
                     ))}
                   </select>
                 </div>
@@ -1675,9 +1714,9 @@ export default function ManageUsers({
                   onChange={(e) => setEditingUser({ ...editingUser, storeId: e.target.value === 'None' ? null : sv(e.target.value) })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:border-brand bg-white font-semibold"
                 >
-                  <option value="None">{t('None (Global / All Stores)')}</option>
-                  {filteredStores.map(s => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
+                  <option key="__st_none__" value="None">{t('None (Global / All Stores)')}</option>
+                  {filteredStores.map((s, sIdx) => (
+                    <option key={s.id != null ? `mu-st-${sv(s.id)}-${sIdx}` : `mu-st-idx-${sIdx}`} value={s.id ?? ''}>{s.name}</option>
                   ))}
                 </select>
                 {(() => {
@@ -1732,6 +1771,87 @@ export default function ManageUsers({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Granular Action Permissions & Supervisor Approval PIN */}
+              <div className="pt-3 border-t space-y-3">
+                <label className="text-xs font-bold text-indigo-700 block uppercase tracking-wider">
+                  {t('Granular Action Security & Supervisor PIN')}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-indigo-50/60 p-3 rounded-lg border border-indigo-100">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingUser.canViewCostPrice ?? !['Retailer', 'Wholesaler'].includes(String(editingUser.role))}
+                      onChange={(e) => setEditingUser({ ...editingUser, canViewCostPrice: e.target.checked })}
+                      className="accent-brand w-3.5 h-3.5"
+                    />
+                    <span>{t('Can View Cost & Profit')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingUser.canEditStock ?? !['Retailer', 'Wholesaler'].includes(String(editingUser.role))}
+                      onChange={(e) => setEditingUser({ ...editingUser, canEditStock: e.target.checked })}
+                      className="accent-brand w-3.5 h-3.5"
+                    />
+                    <span>{t('Can Edit / Delete Stock')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingUser.canApproveDiscounts ?? ['Admin', 'Super Admin'].includes(String(editingUser.role))}
+                      onChange={(e) => setEditingUser({ ...editingUser, canApproveDiscounts: e.target.checked })}
+                      className="accent-brand w-3.5 h-3.5"
+                    />
+                    <span>{t('Approve Unlimited Discounts')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingUser.canOverrideCreditLimit ?? ['Admin', 'Super Admin', 'Branch Administrator'].includes(String(editingUser.role))}
+                      onChange={(e) => setEditingUser({ ...editingUser, canOverrideCreditLimit: e.target.checked })}
+                      className="accent-brand w-3.5 h-3.5"
+                    />
+                    <span>{t('Can Override Credit Limit')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingUser.canProcessReturns ?? !['Retailer', 'Wholesaler'].includes(String(editingUser.role))}
+                      onChange={(e) => setEditingUser({ ...editingUser, canProcessReturns: e.target.checked })}
+                      className="accent-brand w-3.5 h-3.5"
+                    />
+                    <span>{t('Process Returns Without PIN')}</span>
+                  </label>
+                  <div>
+                    <label className="text-[10px] font-bold text-gray-500 block">{t('Max Discount % (No PIN)')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={editingUser.maxDiscountPercent ?? (editingUser.role === 'Retailer' ? 5 : editingUser.role === 'Wholesaler' ? 10 : editingUser.role === 'Store Admin' ? 15 : editingUser.role === 'Branch Administrator' ? 25 : 100)}
+                      onChange={(e) => setEditingUser({ ...editingUser, maxDiscountPercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })}
+                      className="w-24 px-2 py-1 border border-gray-300 rounded text-xs font-bold bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">
+                    {t('Set / Update Supervisor Approval PIN (4–6 digits)')}{' '}
+                    {editingUser.managerPin && <span className="text-emerald-600 font-bold">({t('PIN Active')})</span>}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={managerPinDraft}
+                    onChange={(e) => setManagerPinDraft(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder={editingUser.managerPin ? t('Leave blank to keep existing PIN') : t('Optional e.g. 4829')}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-mono outline-none focus:border-brand"
+                  />
                 </div>
               </div>
             </div>

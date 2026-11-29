@@ -575,3 +575,130 @@ export async function deleteJournalVoucher(id: string | number, companyId?: stri
   return deleteByKey('v2_delete_journal_voucher', id, companyId);
 }
 
+// ============================================================================
+// ORDER PAYMENTS & CUSTOMER RECEIVABLES (SPLIT / LATER DEBT REPAYMENTS)
+// ============================================================================
+export interface OrderPaymentEntity {
+  id: string;
+  order_id: string;
+  so_number: string;
+  customer_id: string;
+  company_id: string;
+  branch_id?: string | null;
+  store_id?: string | null;
+  amount: number;
+  method: string;
+  reference?: string;
+  payment_type: string;
+  payment_date: string;
+  received_by: string;
+  received_by_id?: string | null;
+  receipt_number?: string;
+  notes?: string;
+  created_at?: number | string;
+  [k: string]: unknown;
+}
+
+export interface CustomerReceivableEntity {
+  id: string;
+  company_id: string;
+  branch_id?: string | null;
+  store_id?: string | null;
+  customer_id: string;
+  customer_name: string;
+  total_debt: number;
+  paid_amount: number;
+  remaining_balance: number;
+  earliest_due_date?: string | null;
+  is_overdue?: number | boolean;
+  status: string;
+  last_payment_at?: number | string | null;
+  updated_at?: number | string;
+  [k: string]: unknown;
+}
+
+export async function listOrderPayments(companyId: string | number): Promise<OrderPaymentEntity[]> {
+  const r = await post<ListRes<OrderPaymentEntity>>('v2_list_order_payments', ck(companyId));
+  return r?.list ?? [];
+}
+
+export async function upsertOrderPayment(e: OrderPaymentEntity, companyId?: string | number): Promise<boolean> {
+  const r = await post<WriteRes>('v2_upsert_order_payment', { entity: e, ...ck(companyId ?? e.company_id) });
+  return !!r?.success;
+}
+
+export async function listCustomerReceivables(companyId: string | number): Promise<CustomerReceivableEntity[]> {
+  const r = await post<ListRes<CustomerReceivableEntity>>('v2_list_customer_receivables', ck(companyId));
+  return r?.list ?? [];
+}
+
+export async function upsertCustomerReceivable(e: CustomerReceivableEntity, companyId?: string | number): Promise<boolean> {
+  const r = await post<WriteRes>('v2_upsert_customer_receivable', { entity: e, ...ck(companyId ?? e.company_id) });
+  return !!r?.success;
+}
+
+export interface RecordDebtPaymentPayload {
+  company_id: string | number;
+  customer_id: string | number;
+  customer_name?: string;
+  mode: 'fifo' | 'specific';
+  target_order_id?: string | number | null;
+  amount: number;
+  method: 'Cash' | 'M-Pesa' | 'Card' | 'Bank';
+  reference: string;
+  payment_date: string;
+  received_by: string;
+  received_by_id?: string | number | null;
+  store_id?: string | number | null;
+  branch_id?: string | number | null;
+  shift_id?: string | number | null;
+  receipt_number?: string;
+  order_payments?: Record<string, unknown>[];
+  updated_orders?: Record<string, unknown>[];
+  customer_receivable?: Record<string, unknown>;
+}
+
+export interface RecordDebtPaymentResponse {
+  success: boolean;
+  error?: string;
+  receipt_number?: string;
+  applied_total?: number;
+  remaining_balance?: number;
+  server_ts?: number;
+}
+
+export async function recordDebtPaymentApi(payload: RecordDebtPaymentPayload): Promise<RecordDebtPaymentResponse | null> {
+  try {
+    const url = await apiUrl();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const { apiKey } = getPhpConfig();
+    if (apiKey) headers['X-API-Key'] = apiKey;
+    Object.assign(headers, getOperatorHeaders());
+    const token = buildSessionToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'v2_record_debt_payment', ...(payload as unknown as Record<string, unknown>) }),
+        signal: ctrl.signal
+      });
+      const text = await r.text();
+      if (!text) return r.ok ? { success: true } : null;
+      const parsed = JSON.parse(text) as RecordDebtPaymentResponse;
+      if (!r.ok && parsed && !parsed.error) {
+        return { ...parsed, success: false, error: `HTTP ${r.status}` };
+      }
+      return parsed;
+    } finally {
+      clearTimeout(tid);
+    }
+  } catch (e) {
+    console.warn('[entity] POST v2_record_debt_payment failed (offline fallback active)', e);
+    return null;
+  }
+}
+
+

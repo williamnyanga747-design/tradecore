@@ -111,6 +111,9 @@ export interface V2WriteResponse {
   id?: string;
   server_ts?: number;
   error?: string;
+  errorCode?: string;
+  status?: number;
+  quota?: any;
 }
 
 let cachedApiUrl: string | null = null;
@@ -171,13 +174,24 @@ async function v2Post<T>(action: string, payload: Record<string, unknown>): Prom
       });
       const respText = await response.text();
       if (isDiagAction) console.log('[DIAG-v2Post] ← ' + action + ' status=' + response.status + ' body=' + respText.substring(0, 500));
-      if (!response.ok) { if (isDiagAction) console.warn('[DIAG-v2Post] ' + action + ' NON-OK status=' + response.status); return null; }
+      let parsed: any = null;
       try {
-        return JSON.parse(respText) as T;
-      } catch (e) {
-        if (isDiagAction) console.warn('[DIAG-v2Post] ' + action + ' JSON parse error');
+        parsed = JSON.parse(respText);
+      } catch {
+        parsed = null;
+      }
+      if (!response.ok) {
+        if (isDiagAction) console.warn('[DIAG-v2Post] ' + action + ' NON-OK status=' + response.status);
+        if (response.status >= 400 && response.status < 500 && parsed && typeof parsed === 'object') {
+          return { ...parsed, errorCode: parsed.errorCode || parsed.code, success: false, status: response.status } as T;
+        }
         return null;
       }
+      if (parsed !== null) {
+        return parsed as T;
+      }
+      if (isDiagAction) console.warn('[DIAG-v2Post] ' + action + ' JSON parse error');
+      return null;
     } finally {
       clearTimeout(timeoutId);
     }
@@ -226,6 +240,9 @@ async function postOrQueue<T extends { success?: boolean; id?: string; error?: s
   }
 
   const res = await v2Post<T>(action, payload);
+  if (res && (res as any).success === false && ((res as any).status >= 400 || (res as any).errorCode)) {
+    return res;
+  }
   if (!res || !(res as any).success) {
     // If request failed (network error / timeout / server unreachable)
     try {
@@ -302,9 +319,9 @@ export async function v2ListStores(companyId?: string | number): Promise<Store[]
   return res && Array.isArray(res.list) ? res.list : [];
 }
 
-export async function v2UpsertStore(entity: Store, companyId?: string | number): Promise<boolean> {
+export async function v2UpsertStoreDetailed(entity: Store, companyId?: string | number): Promise<V2WriteResponse | null> {
   const cid = companyId ?? (entity.company_id ?? entity.companyId);
-  const res = await postOrQueue<V2WriteResponse>(
+  return postOrQueue<V2WriteResponse>(
     'stores',
     'upsert',
     entity.id,
@@ -316,6 +333,10 @@ export async function v2UpsertStore(entity: Store, companyId?: string | number):
     entity,
     cid
   );
+}
+
+export async function v2UpsertStore(entity: Store, companyId?: string | number): Promise<boolean> {
+  const res = await v2UpsertStoreDetailed(entity, companyId);
   return !!(res && res.success);
 }
 
@@ -343,9 +364,9 @@ export async function v2ListBranches(companyId?: string | number): Promise<Store
   return res && Array.isArray(res.list) ? res.list : [];
 }
 
-export async function v2UpsertBranch(entity: any, companyId?: string | number): Promise<boolean> {
+export async function v2UpsertBranchDetailed(entity: any, companyId?: string | number): Promise<V2WriteResponse | null> {
   const cid = companyId ?? entity.company_id ?? entity.companyId;
-  const res = await postOrQueue<V2WriteResponse>(
+  return postOrQueue<V2WriteResponse>(
     'branches',
     'upsert',
     entity.id,
@@ -358,6 +379,10 @@ export async function v2UpsertBranch(entity: any, companyId?: string | number): 
     entity,
     cid
   );
+}
+
+export async function v2UpsertBranch(entity: any, companyId?: string | number): Promise<boolean> {
+  const res = await v2UpsertBranchDetailed(entity, companyId);
   return !!(res && res.success);
 }
 

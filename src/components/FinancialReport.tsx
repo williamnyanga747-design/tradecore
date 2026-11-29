@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { SalesOrder, Expense, StockItem, Store, Company, Branch, MarketplaceOrder } from '../types';
+import { SalesOrder, Expense, StockItem, Store, Company, Branch, MarketplaceOrder, Settings } from '../types';
 import { formatMoney, exportToExcel, translate } from '../utils/format';
 import { handlePrintWithFallback } from '../utils/printHelper';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { sameId } from '../utils/idUtils';
+import { resolveOrderCompanyDetails, resolveReceiptHierarchyContacts } from '../utils/companyReceiptHelper';
 import { 
   Printer, FileSpreadsheet, Calendar, Search, ArrowUpRight, ArrowDownRight, 
-  DollarSign, TrendingUp, Briefcase, Mail, Send, CheckCircle2, Loader, Sparkles, AlertCircle, X, Building2
+  DollarSign, TrendingUp, Briefcase, Mail, Send, CheckCircle2, Loader, Sparkles, AlertCircle, X, Building2, Eye
 } from 'lucide-react';
 
 interface FinancialReportProps {
@@ -17,6 +18,7 @@ interface FinancialReportProps {
   stores: Store[];
   companies?: Company[];
   branches?: Branch[];
+  settings?: Settings;
   currentCompanyId?: string | number | null;
   currentBranchId?: string | number | null;
   currentStoreId: string | number | null;
@@ -33,6 +35,7 @@ export default function FinancialReport({
   stores,
   companies = [],
   branches = [],
+  settings,
   currentCompanyId,
   currentBranchId,
   currentStoreId,
@@ -44,6 +47,7 @@ export default function FinancialReport({
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7)); // e.g. "2026-07"
   const [sourceFilter, setSourceFilter] = useState<'all' | 'pos' | 'marketplace'>('all');
+  const [drilldownOrder, setDrilldownOrder] = useState<{ source: 'pos' | 'marketplace'; order: any } | null>(null);
 
   // Confirm Modal state
   const [confirmModal, setConfirmModal] = useState<{
@@ -402,12 +406,13 @@ export default function FinancialReport({
   const handleExportExcel = () => {
     const formattedPeriod = periodType === 'day' ? selectedDate : selectedMonth;
     const storeText = currentStoreId ? stores.find(s => sameId(s.id, currentStoreId))?.name : 'All Stores';
+    const reportEntityTitle = (activeReportCompanyDetails.isConfigured ? activeReportCompanyDetails.name : activeCompanyObj?.name) || 'TRADECORE ERP';
 
     let tableHtml = `
       <table>
         <tr>
           <td colspan="4" style="font-size: 16px; font-weight: bold; color: #ef4444; text-align: center;">
-            SINGIDA TRADECORE ERP - COMMERCIAL INCOME STATEMENT REPORT
+            ${reportEntityTitle} - COMMERCIAL INCOME STATEMENT REPORT
           </td>
         </tr>
         <tr>
@@ -502,6 +507,13 @@ export default function FinancialReport({
   const activeCompanyObj = companies.find(c => sameId(c.id, currentCompanyId));
   const activeBranchObj = branches.find(b => sameId(b.id, currentBranchId));
   const activeStoreObj = stores.find(s => sameId(s.id, currentStoreId));
+  const activeReportCompanyDetails = resolveOrderCompanyDetails({
+    companyId: currentCompanyId,
+    companies,
+    branches,
+    stores,
+    settings
+  });
 
   return (
     <div className="space-y-6">
@@ -918,6 +930,88 @@ export default function FinancialReport({
         </div>
       </div>
 
+      {/* Period Orders Drilldown */}
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-4 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h3 className="font-bold text-gray-900 text-sm">{t('Period Orders & Invoice Drilldown')}</h3>
+            <p className="text-[11px] text-gray-500">{t('Inspect company-scoped billing details for orders completed in this period.')}</p>
+          </div>
+          <span className="text-[11px] font-bold bg-gray-100 text-gray-700 px-2.5 py-1 rounded-lg">
+            {sales.length + mpOrders.length} {t('orders')}
+          </span>
+        </div>
+
+        {(sales.length + mpOrders.length) === 0 ? (
+          <div className="text-center py-6 text-xs text-gray-400 font-medium">{t('No records found')}</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-gray-50 text-gray-500 uppercase text-[10px] font-bold border-b">
+                <tr>
+                  <th className="px-3 py-2">{t('Order')} #</th>
+                  <th className="px-3 py-2">{t('Date')}</th>
+                  <th className="px-3 py-2">{t('Type')}</th>
+                  <th className="px-3 py-2">{t('Company')}</th>
+                  <th className="px-3 py-2 text-right">{t('Total')}</th>
+                  <th className="px-3 py-2 text-right">{t('Actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {sourceFilter !== 'marketplace' && sales.slice(0, 20).map(so => {
+                  const compInfo = resolveOrderCompanyDetails({ order: so, companyId: currentCompanyId, companies, branches, stores, settings });
+                  const compReady = compInfo.isConfigured || compInfo.isDemo;
+                  return (
+                    <tr key={`pos-${so.id}`} className="hover:bg-gray-50">
+                      <td className="px-3 py-2 font-mono font-bold text-gray-900">{so.soNumber}</td>
+                      <td className="px-3 py-2 text-gray-600">{so.date}</td>
+                      <td className="px-3 py-2"><span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">POS</span></td>
+                      <td className="px-3 py-2 font-semibold text-gray-800">
+                        {compReady ? compInfo.name : <span className="text-amber-700">{t('Company details not setup')}</span>}
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold text-gray-900">{formatMoney(so.total, currency, exchangeRate)}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDrilldownOrder({ source: 'pos', order: so })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" /> {t('View Details')}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {sourceFilter !== 'pos' && mpOrdersCalculated.slice(0, 20).map(mo => {
+                  const compInfo = resolveOrderCompanyDetails({ order: { companyId: mo.companyId }, companyId: mo.companyId, companies, branches, stores, settings });
+                  const compReady = compInfo.isConfigured || compInfo.isDemo;
+                  return (
+                    <tr key={`mp-${mo.id}`} className="hover:bg-gray-50">
+                      <td className="px-3 py-2 font-mono font-bold text-gray-900">{mo.orderNumber}</td>
+                      <td className="px-3 py-2 text-gray-600">{new Date(mo.createdAt).toISOString().split('T')[0]}</td>
+                      <td className="px-3 py-2"><span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">Marketplace</span></td>
+                      <td className="px-3 py-2 font-semibold text-gray-800">
+                        {compReady ? compInfo.name : <span className="text-amber-700">{t('Company details not setup')}</span>}
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold text-gray-900">{formatMoney(mo.productPriceOnly, currency, exchangeRate)}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDrilldownOrder({ source: 'marketplace', order: mo })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" /> {t('View Details')}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* NEW MODAL 2: AUTOMATIC MONTHLY P&L EMAIL DISPATCH SYSTEM */}
       {showEmailPreview && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -941,7 +1035,7 @@ export default function FinancialReport({
             <div className="p-4 bg-slate-950 border-b border-slate-800 space-y-2 text-xs">
               <div className="flex items-center gap-3">
                 <span className="w-16 font-bold text-slate-500">Sender:</span>
-                <span className="bg-slate-850 px-2.5 py-1 rounded border border-slate-800 font-mono text-slate-300">erp-dispatch-pipeline@tradecore-singida.co.tz</span>
+                <span className="bg-slate-850 px-2.5 py-1 rounded border border-slate-800 font-mono text-slate-300">erp-dispatch-pipeline@tradecore.co.tz</span>
               </div>
               <div className="flex items-center gap-3">
                 <span className="w-16 font-bold text-slate-500">Recipient:</span>
@@ -1030,7 +1124,7 @@ export default function FinancialReport({
                 </div>
 
                 <div className="border-t pt-4 text-center text-[9px] text-slate-400 font-bold">
-                  SINGIDA TRADECORE ERP SYSTEM • DODOMA HIGHWAY, SINGIDA TANZANIA
+                  {(activeReportCompanyDetails.isConfigured ? activeReportCompanyDetails.name : activeCompanyObj?.name) || 'TRADECORE ERP SYSTEM'}
                 </div>
               </div>
             </div>
@@ -1064,6 +1158,98 @@ export default function FinancialReport({
           </div>
         </div>
       )}
+
+      {/* Order Drilldown View Details Modal */}
+      {drilldownOrder && (() => {
+        const isPos = drilldownOrder.source === 'pos';
+        const ord = drilldownOrder.order;
+        const contacts = resolveReceiptHierarchyContacts({
+          order: isPos ? ord : { companyId: ord.companyId },
+          companyId: isPos ? currentCompanyId : ord.companyId,
+          companies,
+          branches,
+          stores,
+          settings
+        });
+        const resolved = contacts.company;
+        const ready = resolved.isConfigured || resolved.isDemo;
+        const items = ord.items || [];
+        return (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]">
+              <div className="px-5 py-3.5 border-b flex items-center justify-between bg-gray-50">
+                <span className="font-bold text-sm text-gray-900">
+                  {t('Order Details')}: <span className="font-mono text-brand">{isPos ? ord.soNumber : ord.orderNumber}</span>
+                </span>
+                <button onClick={() => setDrilldownOrder(null)} className="p-1 rounded hover:bg-gray-200 text-gray-500">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 overflow-y-auto text-xs">
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-start gap-3">
+                  {ready && resolved.logo ? (
+                    <img src={resolved.logo} alt={resolved.name} className="w-11 h-11 object-contain rounded-lg border bg-white p-0.5 shrink-0" />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-brand/10 border border-brand/20 flex items-center justify-center text-brand font-black shrink-0">
+                      <Building2 className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">{t('Seller Company Details')}</div>
+                    {ready ? (
+                      <>
+                        <div className="font-bold text-gray-900 text-sm">{resolved.name}</div>
+                        <div className="text-gray-600 mt-0.5 space-y-0.5">
+                          {resolved.address && <div>{resolved.address}</div>}
+                          {resolved.phone && <div>{t('Company Tel')}: {resolved.phone}</div>}
+                          {contacts.branchName && (
+                            <div>{t('Branch')}: {contacts.branchName}{contacts.branchPhone ? ` • ${contacts.branchPhone}` : ''}</div>
+                          )}
+                          {contacts.storeName && (
+                            <div>{t('Store')}: {contacts.storeName}{contacts.storePhone ? ` • ${contacts.storePhone}` : ''}</div>
+                          )}
+                          {resolved.email && <div>{t('Email')}: {resolved.email}</div>}
+                          {resolved.tinNumber && <div className="font-mono font-bold text-gray-800">{t('TIN')}: {resolved.tinNumber}</div>}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="font-bold text-amber-700 mt-0.5">{t('Company details not setup')}</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="border rounded-lg overflow-hidden">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-gray-50 text-gray-500 uppercase text-[10px] font-bold border-b">
+                      <tr>
+                        <th className="px-3 py-2">{t('Product')}</th>
+                        <th className="px-3 py-2 text-center">{t('Qty')}</th>
+                        <th className="px-3 py-2 text-right">{t('Total')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {items.map((it: any, idx: number) => {
+                        const qty = it.qty ?? it.quantity ?? 1;
+                        const prodName = isPos
+                          ? (stockItems.find(p => sameId(p.id, it.productId))?.name || `Item #${it.productId}`)
+                          : (it.productName || 'Item');
+                        const rowTotal = isPos ? (it.price * qty) : (it.subtotal ?? (it.price || 0) * qty);
+                        return (
+                          <tr key={idx}>
+                            <td className="px-3 py-2 font-semibold text-gray-800">{prodName}</td>
+                            <td className="px-3 py-2 text-center font-mono">{qty}</td>
+                            <td className="px-3 py-2 text-right font-bold text-gray-900">{formatMoney(rowTotal, currency, exchangeRate)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       
       {/* Confirm modal for print warning */}
       <ConfirmActionModal

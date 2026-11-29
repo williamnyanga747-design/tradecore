@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StockItem, Customer, Supplier, Store } from '../types';
-import { FileUp, HelpCircle, CheckCircle } from 'lucide-react';
+import { FileUp, HelpCircle, CheckCircle, Store as StoreIcon } from 'lucide-react';
 import { toast } from '../utils/toast';
 import { safeLower } from '../utils/stateHelpers';
+import { normalizeStoreId } from '../utils/storeProductHelper';
 
 interface ImportDataProps {
   currentPage: string;
   stores: Store[];
+  currentStoreId?: string | number | null;
+  currentCompanyId?: string | number | null;
   stockItems: StockItem[];
   customers: Customer[];
   suppliers: Supplier[];
@@ -19,6 +22,8 @@ interface ImportDataProps {
 export default function ImportData({
   currentPage,
   stores,
+  currentStoreId,
+  currentCompanyId,
   stockItems,
   customers,
   suppliers,
@@ -28,6 +33,17 @@ export default function ImportData({
   onNavigate
 }: ImportDataProps) {
   const [pasteAreaValue, setPasteAreaValue] = useState('');
+  const [targetImportStoreId, setTargetImportStoreId] = useState<string>(
+    currentStoreId != null ? String(currentStoreId) : (stores[0]?.id != null ? String(stores[0].id) : '')
+  );
+
+  useEffect(() => {
+    if (currentStoreId != null) {
+      setTargetImportStoreId(String(currentStoreId));
+    } else if (stores.length > 0 && !stores.some(s => String(s.id) === targetImportStoreId)) {
+      setTargetImportStoreId(String(stores[0].id));
+    }
+  }, [currentStoreId, stores]);
 
   const handleImport = () => {
     if (!pasteAreaValue.trim()) {
@@ -40,6 +56,12 @@ export default function ImportData({
     let duplicateCount = 0;
 
     if (currentPage === 'import-stock') {
+      const targetSidRaw = targetImportStoreId || (currentStoreId != null ? String(currentStoreId) : (stores[0]?.id != null ? String(stores[0].id) : ''));
+      if (!targetSidRaw) {
+        toast.error(t('Select at least one store for this product.'));
+        return;
+      }
+      const normStoreId = normalizeStoreId(targetSidRaw);
       const updatedStockItems = [...stockItems];
       lines.forEach(line => {
         const cols = line.split(',').map(c => c.trim());
@@ -61,18 +83,18 @@ export default function ImportData({
             const nextId = Math.max(0, ...updatedStockItems.map(x => x.id)) + 1;
             const newItem: StockItem = {
               id: nextId,
+              companyId: currentCompanyId != null ? (Number(currentCompanyId) || undefined) : undefined,
+              storeId: normStoreId,
+              registeredStoreIds: [normStoreId],
               name,
               code,
               category: cat,
-              stock: {},
+              stock: { [normStoreId as any]: 0 },
               purchasePrice,
               retailPrice,
               wholesalePrice,
               lowStockQty
             };
-            stores.forEach(s => {
-              newItem.stock[s.id] = 0;
-            });
             updatedStockItems.push(newItem);
             parsedCount++;
           }
@@ -80,7 +102,7 @@ export default function ImportData({
       });
 
       saveAllData({ stockItems: updatedStockItems });
-      logAction('Bulk Import Stock Items', `Imported ${parsedCount} items successfully. Found ${duplicateCount} duplicates.`);
+      logAction('Bulk Import Stock Items', `Imported ${parsedCount} items into store #${normStoreId}. Found ${duplicateCount} duplicates.`);
       toast.success(`${t('Import completed')}: ${parsedCount} ${t('added')}. ${duplicateCount} ${t('skipped')}.`);
       onNavigate('stock-items');
 
@@ -174,6 +196,24 @@ export default function ImportData({
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-4">
+          {currentPage === 'import-stock' && stores.length > 0 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                <StoreIcon className="w-3.5 h-3.5 text-brand" />
+                {t('Registered Store(s)')}
+              </label>
+              <select
+                value={targetImportStoreId}
+                onChange={(e) => setTargetImportStoreId(e.target.value)}
+                disabled={currentStoreId != null}
+                className="px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold bg-white outline-none disabled:bg-gray-100"
+              >
+                {stores.map(s => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-bold text-gray-400 mb-1.5 uppercase tracking-wider">
               {t('Paste CSV Raw Data (Comma Separated)')}

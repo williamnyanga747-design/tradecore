@@ -1,14 +1,23 @@
 import React, { useState, useMemo } from 'react';
 import {
   ShieldCheck, Clock, BadgeCheck, XCircle, Smartphone, X, Eye, Plus, Trash2, History,
-  CalendarDays, RefreshCcw, Search, CreditCard, LayoutGrid, AlertTriangle, MessageSquare, CheckCircle2
+  CalendarDays, RefreshCcw, Search, CreditCard, LayoutGrid, AlertTriangle, MessageSquare, CheckCircle2, Layers
 } from 'lucide-react';
-import { SubscriptionMeta, Company, PaymentConfirmationRequest, SubscriptionPlan, PayNumbersConfig, ContactMessage } from '../types';
+import {
+  SubscriptionMeta, Company, PaymentConfirmationRequest, SubscriptionPlan, PayNumbersConfig, ContactMessage,
+  Branch, Store, Settings, Currency, User
+} from '../types';
 import { formatMoney } from '../utils/format';
+import { SuperAdminExpansionCenter } from './SuperAdminExpansionCenter';
 
 interface SubscriptionManagementPanelProps {
   meta: SubscriptionMeta;
   companies: Company[];
+  branches?: Branch[];
+  stores?: Store[];
+  settings?: Settings;
+  currencies?: Currency[];
+  currentUser?: User | null;
   currentUserName: string;
   translate: (text: string) => string;
   currency: string;
@@ -18,6 +27,8 @@ interface SubscriptionManagementPanelProps {
   onReject: (requestId: string, note: string) => void;
   onRenew: (companyId: number, months: number, note?: string) => void;
   onDeleteCompany: (companyId: number) => void;
+  onSyncExpansionState?: (patch: { companies?: Company[]; branches?: Branch[]; settings?: Settings }) => void;
+  onLogAction?: (action: string, details: string) => void;
   contactMessages: ContactMessage[];
   onMarkContactAnswered: (msgId: number) => void;
   onDeleteContactMessage: (msgId: number) => void;
@@ -33,13 +44,17 @@ const periodOptions = [
 ];
 
 export default function SubscriptionManagementPanel({
-  meta, companies, translate: t, currency, exchangeRate,
-  onSaveMeta, onApprove, onReject, onRenew, onDeleteCompany,
+  meta, companies, branches = [], stores = [], settings, currencies = [], currentUser = null,
+  translate: t, currency, exchangeRate,
+  onSaveMeta, onApprove, onReject, onRenew, onDeleteCompany, onSyncExpansionState, onLogAction,
   contactMessages, onMarkContactAnswered, onDeleteContactMessage
 }: SubscriptionManagementPanelProps) {
   const initialHasPending = (meta.paymentRequests || []).some(r => r.status === 'Pending' || r.status === 'Resubmitted') ||
     companies.some(c => (!c.subscriptionApproved || c.status === 'Pending Payment') && !c.isDemo);
-  const [tab, setTab] = useState<'approvals' | 'periods' | 'plans' | 'paynumbers' | 'history' | 'sms'>(initialHasPending ? 'approvals' : 'periods');
+  const pendingExpansionCount = (settings?.expansionPaymentRequests || []).filter(r => r.status === 'Pending').length;
+  const [tab, setTab] = useState<'approvals' | 'expansions' | 'periods' | 'plans' | 'paynumbers' | 'history' | 'sms'>(
+    initialHasPending ? 'approvals' : pendingExpansionCount > 0 ? 'expansions' : 'periods'
+  );
   const [search, setSearch] = useState('');
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
   const [approveTarget, setApproveTarget] = useState<PaymentConfirmationRequest | null>(null);
@@ -206,6 +221,7 @@ export default function SubscriptionManagementPanel({
 
   const tabs: Array<{ key: typeof tab; label: string; icon: React.ElementType; badge?: number }> = [
     { key: 'approvals', label: 'Pending Payment Queue', icon: Clock, badge: pending.length },
+    { key: 'expansions', label: 'Branch & Store Expansions', icon: Layers, badge: pendingExpansionCount },
     { key: 'periods', label: 'Company Subscription Periods', icon: CalendarDays },
     { key: 'history', label: 'Approval History Ledger', icon: History },
     { key: 'paynumbers', label: 'Pay Numbers (USSD)', icon: Smartphone },
@@ -753,6 +769,21 @@ export default function SubscriptionManagementPanel({
             </div>
           )}
         </div>
+      )}
+
+      {/* ===== BRANCH & STORE EXPANSIONS ===== */}
+      {tab === 'expansions' && (
+        <SuperAdminExpansionCenter
+          currentUser={currentUser}
+          companies={companies}
+          branches={branches}
+          stores={stores}
+          settings={settings || ({} as Settings)}
+          currencies={currencies}
+          darkSurface
+          onSyncExpansionState={(patch) => onSyncExpansionState?.(patch)}
+          onLogAction={onLogAction}
+        />
       )}
 
       {/* ===== APPROVE MODAL ===== */}

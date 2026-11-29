@@ -6,6 +6,8 @@ import { safeLower } from '../utils/stateHelpers';
 import { sameId } from '../utils/idUtils';
 import { toast } from '../utils/toast';
 import { addFIFOBatch } from '../utils/fifo';
+import { isProductRegisteredInStore, registerStoreOnProduct } from '../utils/storeProductHelper';
+import { dispatchPushEventToServer } from '../utils/webPushClient';
 
 interface PurchaseOrderModalProps {
   isOpen: boolean;
@@ -85,19 +87,34 @@ export default function PurchaseOrderModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [poItems, setPoItems] = useState<{ productId: number; qty: number; cost: number; discount?: number; unitType?: 'main' | 'sub'; subUnitName?: string }[]>([]);
   const [paymentTerms, setPaymentTerms] = useState<string>('Paid in Full');
+  const [depositDisplay, setDepositDisplay] = useState<string>('');
+  const [poPaymentMethod, setPoPaymentMethod] = useState<'Cash' | 'M-Pesa' | 'Bank' | 'Mobile Money'>('Bank');
+  const [poPaymentReference, setPoPaymentReference] = useState<string>('');
+  const [poDueDate, setPoDueDate] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return d.toISOString().split('T')[0];
+  });
   const [receiveImmediately, setReceiveImmediately] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'catalog' | 'invoice'>('catalog');
 
+  // Strictly filter catalog to products registered in selectedStoreId
+  const storeCatalogItems = useMemo(() => {
+    const active = stockItems.filter(item => !item.isDeleted);
+    if (!selectedStoreId) return active;
+    return active.filter(item => isProductRegisteredInStore(item, selectedStoreId));
+  }, [stockItems, selectedStoreId]);
+
   // Filter products by search query
   const filteredProducts = useMemo(() => {
-    return stockItems.filter(item => {
+    return storeCatalogItems.filter(item => {
       const nameMatch = safeLower(item.name).includes(searchQuery.toLowerCase());
       const codeMatch = safeLower(item.code).includes(searchQuery.toLowerCase());
       const categoryMatch = (item.category || 'Uncategorized').toLowerCase().includes(searchQuery.toLowerCase());
       return nameMatch || codeMatch || categoryMatch;
     });
-  }, [stockItems, searchQuery]);
+  }, [storeCatalogItems, searchQuery]);
 
   const selectedSupplier = useMemo(() => {
     return suppliers.find(s => s.id === selectedSupplierId);
@@ -214,6 +231,30 @@ export default function PurchaseOrderModal({
       || storeBranch?.companyId
       || (settings as any)?.companyId;
 
+    const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+    let amountPaidUsd = round2(grandTotal);
+    let balanceDueUsd = 0;
+    let paymentStatus: PurchaseOrder['paymentStatus'] = 'Paid';
+    let resolvedDueDate: string | undefined = undefined;
+
+    if (paymentTerms === 'Credit / On Account') {
+      amountPaidUsd = 0;
+      balanceDueUsd = round2(grandTotal);
+      paymentStatus = balanceDueUsd > 0.005 ? 'Credit' : 'Paid';
+      resolvedDueDate = poDueDate || undefined;
+    } else if (paymentTerms === 'Partial Deposit') {
+      const rawDep = parseFloat(depositDisplay) || 0;
+      const depUsd = activeCurrency === 'TZS' ? rawDep / (activeExchangeRate || 1) : rawDep;
+      if (depUsd < 0 || depUsd > grandTotal + 0.01) {
+        setErrorMsg(t('Deposit amount cannot exceed PO Grand Total.'));
+        return;
+      }
+      amountPaidUsd = round2(Math.min(grandTotal, Math.max(0, depUsd)));
+      balanceDueUsd = round2(Math.max(0, grandTotal - amountPaidUsd));
+      paymentStatus = balanceDueUsd <= 0.005 ? 'Paid' : (amountPaidUsd > 0.005 ? 'Partially Paid' : 'Credit');
+      resolvedDueDate = poDueDate || undefined;
+    }
+
     const newPO: PurchaseOrder = {
       id: maxId + 1,
       poNumber: poNum,
@@ -230,8 +271,14 @@ export default function PurchaseOrderModal({
         unitType: p.unitType || 'main',
         subUnitName: p.unitType === 'sub' ? p.subUnitName : undefined
       })),
-      total: grandTotal,
-      paymentTerms
+      total: round2(grandTotal),
+      paymentTerms,
+      amountPaid: amountPaidUsd,
+      balanceDue: balanceDueUsd,
+      dueDate: resolvedDueDate,
+      paymentStatus,
+      paymentMethod: poPaymentMethod,
+      paymentReference: poPaymentReference.trim() || undefined
     };
 
     let updatedStockItems = [...stockItems];
@@ -265,8 +312,10 @@ export default function PurchaseOrderModal({
             );
           });
 
-          nextStockObj[selectedStoreId] = (nextStockObj[selectedStoreId] || 0) + totalAddedBaseUnits;
-          return { ...p, stock: nextStockObj, batches: updatedBatchesMap };
+          const registered = registerStoreOnProduct(p, selectedStoreId);
+          const nextStock = { ...registered.stock };
+          nextStock[selectedStoreId] = (nextStock[selectedStoreId] || 0) + totalAddedBaseUnits;
+          return { ...registered, stock: nextStock, batches: updatedBatchesMap };
         }
         return p;
       });
@@ -278,7 +327,27 @@ export default function PurchaseOrderModal({
     });
 
     logAction('Created PO', `${receiveImmediately ? 'Logged and Received' : 'Drafted'} Purchase Order ${poNum} for supplier ${selectedSupplier?.name || 'Unknown'}`);
-    
+
+    let actorId: string | number | null = null;
+    try {
+      const stored = localStorage.getItem('tradecore_user');
+      if (stored) actorId = JSON.parse(stored)?.id ?? null;
+    } catch {}
+    const poAmountLabel = formatMoney(grandTotal, activeCurrency, activeExchangeRate);
+    void dispatchPushEventToServer({
+      type: 'new_purchase_order',
+      title: `New Purchase Order ${poNum}`,
+      body: `PO ${poNum} (${poAmountLabel}) for ${selectedSupplier?.name || 'Supplier'} [${newPO.status}]${selectedStore?.name ? ` - ${selectedStore.name}` : ''}`,
+      companyId: effectiveCompanyId ?? null,
+      branchId: storeBranch?.id ?? selectedStore?.branchId ?? null,
+      storeId: selectedStore ? selectedStore.id : selectedStoreId,
+      branchName: storeBranch?.name,
+      storeName: selectedStore?.name,
+      actorUserId: actorId,
+      relatedId: poNum,
+      relatedPage: 'purchase-order',
+    });
+
     if (receiveImmediately) {
       toast.success(`${t('Purchase Order registered and inventory values successfully added!')} Code: ${poNum}`);
     } else {
@@ -482,18 +551,81 @@ export default function PurchaseOrderModal({
                 </div>
               </div>
 
-              {/* Payment Terms Selector */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold text-gray-500 uppercase">{t('Payment Terms')}</label>
-                <select
-                  value={paymentTerms}
-                  onChange={(e) => setPaymentTerms(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border rounded-lg text-xs bg-white font-semibold outline-none"
-                >
-                  <option value="Paid in Full">{t('Paid in Full')}</option>
-                  <option value="Credit / On Account">{t('Credit / On Account')}</option>
-                  <option value="Partial Deposit">{t('Partial Deposit')}</option>
-                </select>
+              {/* Payment Terms Selector + Partial/Credit Controls */}
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-500 uppercase">{t('Payment Terms')}</label>
+                  <select
+                    value={paymentTerms}
+                    onChange={(e) => setPaymentTerms(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border rounded-lg text-xs bg-white font-semibold outline-none"
+                  >
+                    <option value="Paid in Full">{t('Paid in Full')}</option>
+                    <option value="Credit / On Account">{t('Credit / On Account')}</option>
+                    <option value="Partial Deposit">{t('Partial Deposit')}</option>
+                  </select>
+                </div>
+
+                {paymentTerms === 'Partial Deposit' && (
+                  <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-amber-50/80 border border-amber-200">
+                    <div>
+                      <label className="text-[9px] font-bold text-amber-900 uppercase block mb-0.5">{t('Deposit Paid')} ({activeCurrency})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder="0"
+                        value={depositDisplay}
+                        onChange={(e) => setDepositDisplay(e.target.value)}
+                        className="w-full px-2 py-1 border border-amber-300 rounded text-xs font-mono bg-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-amber-900 uppercase block mb-0.5">{t('Due Date')}</label>
+                      <input
+                        type="date"
+                        value={poDueDate}
+                        onChange={(e) => setPoDueDate(e.target.value)}
+                        className="w-full px-2 py-1 border border-amber-300 rounded text-xs bg-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-amber-900 uppercase block mb-0.5">{t('Method')}</label>
+                      <select
+                        value={poPaymentMethod}
+                        onChange={(e) => setPoPaymentMethod(e.target.value as any)}
+                        className="w-full px-2 py-1 border border-amber-300 rounded text-xs bg-white outline-none"
+                      >
+                        <option value="Bank">Bank</option>
+                        <option value="M-Pesa">M-Pesa</option>
+                        <option value="Cash">Cash</option>
+                        <option value="Mobile Money">Mobile Money</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold text-amber-900 uppercase block mb-0.5">{t('Reference')}</label>
+                      <input
+                        type="text"
+                        placeholder="TXN / Slip #"
+                        value={poPaymentReference}
+                        onChange={(e) => setPoPaymentReference(e.target.value)}
+                        className="w-full px-2 py-1 border border-amber-300 rounded text-xs font-mono bg-white outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {paymentTerms === 'Credit / On Account' && (
+                  <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-rose-900">{t('Payable Due Date')}</span>
+                    <input
+                      type="date"
+                      value={poDueDate}
+                      onChange={(e) => setPoDueDate(e.target.value)}
+                      className="px-2 py-1 border border-rose-300 rounded text-xs bg-white outline-none"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Instant Stock Receipt Toggle Option */}
@@ -688,7 +820,7 @@ export default function PurchaseOrderModal({
                       </div>
                       <div className="flex justify-between items-center bg-gray-50 px-2.5 py-1.5 rounded-lg border border-gray-200/60">
                         <span className="font-bold text-gray-400 uppercase tracking-wider text-[8px]">{t('Available Catalog Items')}</span>
-                        <span className="font-black text-gray-700">{stockItems.length} {t('products')}</span>
+                        <span className="font-black text-gray-700">{storeCatalogItems.length} {t('products')}</span>
                       </div>
                     </div>
                   </div>

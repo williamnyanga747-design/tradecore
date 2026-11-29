@@ -670,7 +670,7 @@ function tcUpsertProductRow($pdo, $p, $now) {
         'is_active' => tcBool($p['is_active'] ?? $p['active'] ?? 1),
     ];
     $extra = [];
-    foreach (['companyPrices', 'status', 'productCode', 'createdBy', 'updatedBy', 'color', 'warranty', 'expiryDate', 'supplierId'] as $ek) {
+    foreach (['companyPrices', 'storePrices', 'registeredStoreIds', 'stock', 'batches', 'expiryDates', 'lowStockQty', 'purchasePrice', 'retailPrice', 'wholesalePrice', 'partnerPrice', 'code', 'category', 'useSubUnitPricing', 'subUnitName', 'subUnitConversion', 'subUnitRetailPrice', 'subUnitWholesalePrice', 'subUnitPartnerPrice', 'isDeleted', 'status', 'productCode', 'createdBy', 'updatedBy', 'color', 'warranty', 'expiryDate', 'supplierId'] as $ek) {
         if (array_key_exists($ek, $p) && $p[$ek] !== null) $extra[$ek] = $p[$ek];
     }
     if (count($extra) > 0) $data['extra_json'] = json_encode($extra, JSON_UNESCAPED_UNICODE);
@@ -4149,7 +4149,8 @@ try {
             $ok = tcUpsertBranchRow($pdo, $branch, $now);
             if ($ok) {
                 $bname = (string)($branch['name'] ?? $branch['id']);
-                tcBlobMerge($pdo, 'branches', ['id' => $branch['id'], 'companyId' => $scid, 'name' => $bname, 'is_active' => 1]);
+                $bphone = (string)($branch['phone'] ?? '');
+                tcBlobMerge($pdo, 'branches', ['id' => $branch['id'], 'companyId' => $scid, 'name' => $bname, 'phone' => $bphone, 'is_active' => 1]);
                 tcBumpMainStateVersion($pdo);
             }
             tcWriteAuditTrail($pdo, $scid, '', $v2op, 'Branch Upsert', 'Branch', (string)$branch['id'], (string)($branch['name'] ?? $branch['id']), ['company_id' => $scid]);

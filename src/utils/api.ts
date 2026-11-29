@@ -942,28 +942,60 @@ export async function softDeleteCompanyFromPhp(companyId: string | number, timeo
 /**
  * Connect to WebSocket or Server-Sent Events (SSE) server on PHP host for multi-device real-time sync
  */
-let activeWebSocket: WebSocket | null = null;
-let activeEventSource: EventSource | null = null;
+const activeWebSockets = new Map<string, WebSocket>();
+const activeEventSources = new Map<string, EventSource>();
 
-export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): () => void {
+export interface RealtimeSyncOptions {
+  streamKey?: string;
+  userId?: string | number | null;
+  companyId?: string | number | null;
+  onTargetedNotification?: (payload: any) => void;
+}
+
+export function connectPhpRealtimeSync(
+  onUpdateCallback: (data: any) => void,
+  options?: RealtimeSyncOptions
+): () => void {
   let { apiUrl, wsUrl } = getPhpConfig();
   if (apiUrl === DEFAULT_API_URL && _discoveredApiUrl) apiUrl = _discoveredApiUrl;
+  const streamKey = options?.streamKey || 'default';
   let disposed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const resolveStreamIdentity = () => {
+    let uid = options?.userId != null ? String(options.userId) : '';
+    let cid = options?.companyId != null ? String(options.companyId) : '';
+    if (!uid || !cid) {
+      try {
+        const stored = localStorage.getItem('tradecore_user');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (!uid && parsed?.id != null) uid = String(parsed.id);
+          if (!cid && (parsed?.companyId ?? parsed?.company_id) != null) {
+            cid = String(parsed.companyId ?? parsed.company_id);
+          }
+        }
+      } catch {}
+    }
+    return { uid, cid };
+  };
 
   const cleanup = () => {
     disposed = true;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    if (activeWebSocket) { activeWebSocket.close(); activeWebSocket = null; }
-    if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+    const existingWs = activeWebSockets.get(streamKey);
+    if (existingWs) { try { existingWs.close(); } catch {} activeWebSockets.delete(streamKey); }
+    const existingSse = activeEventSources.get(streamKey);
+    if (existingSse) { try { existingSse.close(); } catch {} activeEventSources.delete(streamKey); }
   };
 
   // 1. Attempt WebSocket if wsUrl is provided
   if (wsUrl && typeof WebSocket !== 'undefined') {
     try {
-      if (activeWebSocket) activeWebSocket.close();
+      const prevWs = activeWebSockets.get(streamKey);
+      if (prevWs) { try { prevWs.close(); } catch {} }
       const ws = new WebSocket(wsUrl);
-      activeWebSocket = ws;
+      activeWebSockets.set(streamKey, ws);
 
       ws.onmessage = (event) => {
         try {
@@ -972,7 +1004,9 @@ export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): (
             const v = Number(message.version ?? message.data?._version ?? message.data?.version ?? 0);
             if (!Number.isNaN(v) && v > 0) _lastServerVersion = Math.max(_lastServerVersion, v);
           }
-          if (message && message.type === 'STATE_UPDATE' && message.data) {
+          if (message && message.type === 'TARGETED_PUSH_NOTIFICATION') {
+            options?.onTargetedNotification?.(message);
+          } else if (message && message.type === 'STATE_UPDATE' && message.data) {
             onUpdateCallback(message.data);
           }
         } catch (e) {
@@ -985,10 +1019,9 @@ export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): (
       };
 
       ws.onclose = () => {
-        // Auto-reconnect WebSocket after 5s
         if (!disposed) {
           reconnectTimer = setTimeout(() => {
-            if (!disposed) connectPhpRealtimeSync(onUpdateCallback);
+            if (!disposed) connectPhpRealtimeSync(onUpdateCallback, options);
           }, 5000);
         }
       };
@@ -1005,14 +1038,19 @@ export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): (
     const connectSSE = () => {
       if (disposed) return;
       try {
-        if (activeEventSource) {
-          try { activeEventSource.close(); } catch {}
-          activeEventSource = null;
+        const prevSse = activeEventSources.get(streamKey);
+        if (prevSse) {
+          try { prevSse.close(); } catch {}
+          activeEventSources.delete(streamKey);
         }
         const base = apiUrl.startsWith('http') || apiUrl.startsWith('/') ? apiUrl : `/${apiUrl}`;
-        const sseUrl = `${base}?action=stream_updates`;
+        const { uid, cid } = resolveStreamIdentity();
+        const params = new URLSearchParams({ action: 'stream_updates' });
+        if (uid) params.set('user_id', uid);
+        if (cid) params.set('company_id', cid);
+        const sseUrl = `${base}?${params.toString()}`;
         const sse = new EventSource(sseUrl);
-        activeEventSource = sse;
+        activeEventSources.set(streamKey, sse);
 
         sse.onopen = () => {
           sseConsecutiveErrors = 0;
@@ -1026,7 +1064,9 @@ export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): (
               const v = Number(message.version ?? message.data?._version ?? message.data?.version ?? 0);
               if (!Number.isNaN(v) && v > 0) _lastServerVersion = Math.max(_lastServerVersion, v);
             }
-            if (message && message.data) {
+            if (message && message.type === 'TARGETED_PUSH_NOTIFICATION') {
+              options?.onTargetedNotification?.(message);
+            } else if (message && message.data) {
               onUpdateCallback(message.data);
             }
           } catch (e) {
@@ -1036,11 +1076,10 @@ export function connectPhpRealtimeSync(onUpdateCallback: (data: any) => void): (
 
         sse.onerror = () => {
           try { sse.close(); } catch {}
-          activeEventSource = null;
+          if (activeEventSources.get(streamKey) === sse) {
+            activeEventSources.delete(streamKey);
+          }
           sseConsecutiveErrors++;
-          // Auto-reconnect SSE with progressive backoff:
-          // Normal re-sync after ~5s, but if server does not support SSE or returns HTML,
-          // back off to 30s so the console is not spammed with 1,000+ errors.
           if (!disposed) {
             const delay = sseConsecutiveErrors >= 2 ? 30000 : 5000;
             reconnectTimer = setTimeout(connectSSE, delay);

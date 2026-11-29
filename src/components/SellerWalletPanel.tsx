@@ -7,6 +7,7 @@ import {
 import { Company, SellerWallet, WalletTransaction, PosShift, Store, Branch } from '../types';
 import { TZS } from './marketplace/MarketplaceShared';
 import { sameId } from '../utils/idUtils';
+import { canManageSellerWallet, isSuperScopeRole } from '../utils/rbacHelper';
 
 interface SellerWalletPanelProps {
   company: Company | null;
@@ -58,14 +59,10 @@ export default function SellerWalletPanel({
   const [showCreditModal, setShowCreditModal] = useState(false);
   const [withdrawalSuccess, setWithdrawalSuccess] = useState('');
 
-  const isAdmin = Boolean(
-    currentUser?.role === 'Admin' ||
-    currentUser?.role === 'Super Admin' ||
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'superadmin' ||
-    currentUser?.isAdmin ||
-    !currentUser
-  );
+  const isAdmin = canManageSellerWallet(currentUser);
+  const isSuper = isSuperScopeRole(currentUser);
+  const [rejectTxId, setRejectTxId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
 
   const balance = wallet?.balance || 0;
   const totalEarned = wallet?.totalEarned || 0;
@@ -162,8 +159,8 @@ export default function SellerWalletPanel({
 
   return (
     <div className="space-y-4">
-      {/* Top Company Selector (For multi-company & Admin management) */}
-      {companies.length > 1 && (
+      {/* Top Company Selector (Strictly Super Admin global management) */}
+      {isSuper && companies.length > 1 && (
         <div className="bg-white rounded-2xl border border-gray-200 p-3.5 shadow-xs flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 text-xs font-black text-gray-700">
             <Building2 className="w-4 h-4 text-brand" />
@@ -406,7 +403,8 @@ export default function SellerWalletPanel({
         </div>
       )}
 
-      {/* Withdrawal Form */}
+      {/* Withdrawal Form (Company Admin / Super Admin only) */}
+      {isAdmin && (
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5">
         <div className="flex items-center justify-between mb-1">
           <div className="font-black text-gray-900 text-sm flex items-center gap-2">
@@ -480,6 +478,7 @@ export default function SellerWalletPanel({
           <span>{t('Namba ya simu lazima iwe namba halali ya Tanzania (ikianza na 07, 06 au +255).')}</span>
         </div>
       </div>
+      )}
 
       {/* Transaction History & Admin Approvals */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5">
@@ -544,10 +543,8 @@ export default function SellerWalletPanel({
                         <button
                           type="button"
                           onClick={() => {
-                            const reason = prompt('Weka sababu ya kukataa ombi hili la kutoa pesa:');
-                            if (reason !== null) {
-                              onRejectWithdrawal(tx.id, reason);
-                            }
+                            setRejectTxId(String(tx.id));
+                            setRejectReason('');
                           }}
                           className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-bold cursor-pointer transition inline-flex items-center gap-1"
                         >
@@ -572,6 +569,36 @@ export default function SellerWalletPanel({
           )}
         </div>
       </div>
+
+      {rejectTxId && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setRejectTxId(null)}>
+          <div className="bg-white rounded-2xl p-5 max-w-sm w-full shadow-2xl space-y-3" onClick={e => e.stopPropagation()}>
+            <h4 className="font-bold text-sm text-gray-900">{t('Sababu ya Kukataa Payout')}</h4>
+            <input
+              type="text"
+              value={rejectReason}
+              onChange={e => setRejectReason(e.target.value)}
+              placeholder={t('Weka sababu ya kukataa ombi hili...')}
+              className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRejectTxId(null)} className="px-3 py-1.5 rounded-lg border text-xs font-semibold">
+                {t('Ghairi')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRejectWithdrawal?.(Number(rejectTxId) || (rejectTxId as any), rejectReason.trim() || 'Rejected by Admin');
+                  setRejectTxId(null);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold"
+              >
+                {t('Thibitisha Kataa')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
