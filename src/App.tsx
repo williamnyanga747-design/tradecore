@@ -22,7 +22,9 @@ import {
   Sponsor,
   AccountingAccount, JournalVoucher,
   BOM, ProductionRun, QCTemplate, BatchQCCheck, ManufacturingSettings, InventoryBatch, ProductionAuditLog,
-  ManufacturingProduct
+  ManufacturingProduct,
+  Quotation, SalesReturn, SalesReturnItem, StocktakeSession, OrderPayment, CustomerReceivable, SupplierPayment, CompanyReceiptSetup,
+  PushEventType, SOItem, SavedSalesComparison, TeamChatThread, TeamChatMessage, SupportChatThread, SupportChatMessage, WalletSourceCategory
 } from './types';
 import {
   defaultSettings, defaultRolePermissions, defaultCompanies, defaultBranches, defaultStores, defaultUsers,
@@ -127,6 +129,13 @@ import TraReportPanel from './components/TraReportPanel';
 import RootTraReportsPanel from './components/RootTraReportsPanel';
 import ManufacturingPanel from './components/ManufacturingPanel';
 import AgentPerformancePortal from './components/AgentPerformancePortal';
+import BranchOverviewPanel from './components/BranchOverviewPanel';
+import QuotationsPanel from './components/QuotationsPanel';
+import ReturnsPanel from './components/ReturnsPanel';
+import StocktakePanel from './components/StocktakePanel';
+import { PushPromptModal } from './components/PushPromptModal';
+import { SalesPerformancePanel } from './components/SalesPerformancePanel';
+import { TeamChatPanel } from './components/TeamChatPanel';
 // --- MEGA BUILD: 7 ultimate features ---
 import MegaChat from './components/marketplace/MegaChat';
 import MegaVisualSearch from './components/marketplace/MegaVisualSearch';
@@ -190,6 +199,31 @@ import { slugify } from './utils/haversine';
 import { computeRatings, isDuplicateReview } from './utils/reviews';
 import { searchProducts, buildReply, normalizeTzPhone, maskPhone } from './utils/whatsappBot';
 import { simulateTxId, translateText, detectLang } from './utils/megaHelpers';
+import {
+  filterProductsForStoreScope,
+  isProductLowStockForScope,
+  isProductLowStockInStore,
+  isProductRegisteredInStore,
+  getProductRegisteredStoreIds,
+  getScopedStockQty,
+  registerStoreOnProduct,
+  buildStoreScopedProductFields,
+  normalizeStoreId
+} from './utils/storeProductHelper';
+import { computeSalesReturnSummary } from './utils/operationsHelper';
+import { buildCustomerDebtSummary, allocateDebtPayment, round2 } from './utils/receivablesHelper';
+import { buildSupplierPayableSummary, allocateSupplierPayment } from './utils/payablesHelper';
+import {
+  ackNotificationOnServer,
+  dispatchPushEventToServer,
+  drainOfflinePushQueue,
+  getBrowserPushPermission,
+  playNotificationChime,
+  registerServiceWorkerAndSubscribe
+} from './utils/webPushClient';
+import { reconcileWalletCreditIdempotent } from './utils/salesPerformanceHelper';
+import { canAccessSupportChat, isSuperAdminUser } from './utils/teamChatHelper';
+import { normalizeRole } from './utils/rbacHelper';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell, PieChart, Pie
 } from 'recharts';
@@ -660,16 +694,16 @@ import ErrorBoundary from './ErrorBoundary';
  * string[] when needed.
  */
 const ADMIN_FULL_ACCESS_PAGES: readonly string[] = Object.freeze([
-  'dashboard', 'stock-items', 'manufacturing', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+  'dashboard', 'branch-overview', 'stock-items', 'stocktake', 'manufacturing', 'purchase-order', 'sales-order', 'quotations', 'sales-returns', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
   'companies', 'branches', 'stores', 'customers', 'suppliers', 'categories', 'taxes',
   'data-recovery', 'exchange-rate',
   'import-stock', 'import-customers', 'import-suppliers',
   'report-transaction', 'report-financial', 'report-daily', 'report-monthly', 'report-sales',
-  'report-purchase', 'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock',
+  'report-purchase', 'report-sales-outstanding', 'report-purchase-outstanding', 'supplier-payables', 'report-lowstock',
   'report-po-details', 'report-shifts', 'report-unit-velocity', 'report-tax-vat', 'report-predictive-ai',
   'user-info', 'user-access', 'subscriptions',
   'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'affiliate-program', 'agent-workspace',
-  'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report',
+  'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report', 'team-chat',
   'root-dashboard', 'tra-reports', 'root-disputes', 'profile'
 ]);
 
@@ -1760,6 +1794,19 @@ export default function App() {
   });
   const [qcChecks, setQcChecks] = useState<BatchQCCheck[]>([]);
   const [productionAuditLogs, setProductionAuditLogs] = useState<ProductionAuditLog[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
+  const [stocktakes, setStocktakes] = useState<StocktakeSession[]>([]);
+  const [orderPayments, setOrderPayments] = useState<OrderPayment[]>([]);
+  const [customerReceivables, setCustomerReceivables] = useState<CustomerReceivable[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [savedSalesComparisons, setSavedSalesComparisons] = useState<SavedSalesComparison[]>([]);
+  const [teamChatThreads, setTeamChatThreads] = useState<TeamChatThread[]>([]);
+  const [teamChatMessages, setTeamChatMessages] = useState<TeamChatMessage[]>([]);
+  const [supportChatThreads, setSupportChatThreads] = useState<SupportChatThread[]>([]);
+  const [supportChatMessages, setSupportChatMessages] = useState<SupportChatMessage[]>([]);
+  const [pushPromptOpen, setPushPromptOpen] = useState<boolean>(false);
+  const [registeredStoreIdsInput, setRegisteredStoreIdsInput] = useState<Array<number | string>>([]);
 
   const [showCalculatorDrawer, setShowCalculatorDrawer] = useState<boolean>(false);
 
@@ -2357,6 +2404,17 @@ export default function App() {
     stories: Story[];
     storyViews: StoryView[];
     shippingZones: ShippingZone[];
+    quotations?: Quotation[];
+    salesReturns?: SalesReturn[];
+    stocktakes?: StocktakeSession[];
+    orderPayments?: OrderPayment[];
+    customerReceivables?: CustomerReceivable[];
+    supplierPayments?: SupplierPayment[];
+    savedSalesComparisons?: SavedSalesComparison[];
+    teamChatThreads?: TeamChatThread[];
+    teamChatMessages?: TeamChatMessage[];
+    supportChatThreads?: SupportChatThread[];
+    supportChatMessages?: SupportChatMessage[];
   }>({
     companies: [],
     branches: [],
@@ -2427,6 +2485,17 @@ export default function App() {
     bulkUploads: [],
     stories: [],
     storyViews: [],
+    quotations: [],
+    salesReturns: [],
+    stocktakes: [],
+    orderPayments: [],
+    customerReceivables: [],
+    supplierPayments: [],
+    savedSalesComparisons: [],
+    teamChatThreads: [],
+    teamChatMessages: [],
+    supportChatThreads: [],
+    supportChatMessages: [],
   });
 
   // --- STABLE COLLECTION STATE APPLIER ---
@@ -2521,6 +2590,17 @@ export default function App() {
       qcTemplates: setQcTemplates,
       qcChecks: setQcChecks,
       productionAuditLogs: setProductionAuditLogs,
+      quotations: setQuotations,
+      salesReturns: setSalesReturns,
+      stocktakes: setStocktakes,
+      orderPayments: setOrderPayments,
+      customerReceivables: setCustomerReceivables,
+      supplierPayments: setSupplierPayments,
+      savedSalesComparisons: setSavedSalesComparisons,
+      teamChatThreads: setTeamChatThreads,
+      teamChatMessages: setTeamChatMessages,
+      supportChatThreads: setSupportChatThreads,
+      supportChatMessages: setSupportChatMessages,
     };
   }
   const applyCollectionState = (fields: Record<string, any>): void => {
@@ -3000,6 +3080,12 @@ export default function App() {
       setProductImagePreview(initialImages[0] || editingStockItem?.imageUrl || '');
       setProductImageCompressionStats(null);
       setProductImageCompressing(false);
+      const initStores = editingStockItem
+        ? getProductRegisteredStoreIds(editingStockItem)
+        : (currentStoreId != null && String(currentStoreId).trim() !== ''
+            ? [normalizeStoreId(currentStoreId)]
+            : (visibleStores[0]?.id != null ? [normalizeStoreId(visibleStores[0].id)] : []));
+      setRegisteredStoreIdsInput(initStores);
 
       const isUSD = activeCurrency === 'USD';
       const multiplier = isUSD ? 1 : activeExchangeRate;
@@ -3844,6 +3930,17 @@ export default function App() {
       qcTemplates: mergeCollectionById(parsed.qcTemplates, dbStateRef.current?.qcTemplates, defaultQcTemplates),
       qcChecks: mergeCollectionById(parsed.qcChecks, dbStateRef.current?.qcChecks, []),
       productionAuditLogs: mergeCollectionById(parsed.productionAuditLogs, dbStateRef.current?.productionAuditLogs, []),
+      quotations: mergeCollectionById(parsed.quotations, dbStateRef.current?.quotations, []),
+      salesReturns: mergeCollectionById(parsed.salesReturns, dbStateRef.current?.salesReturns, []),
+      stocktakes: mergeCollectionById(parsed.stocktakes, dbStateRef.current?.stocktakes, []),
+      orderPayments: mergeCollectionById(parsed.orderPayments, dbStateRef.current?.orderPayments, []),
+      customerReceivables: mergeCollectionById(parsed.customerReceivables, dbStateRef.current?.customerReceivables, []),
+      supplierPayments: mergeCollectionById(parsed.supplierPayments, dbStateRef.current?.supplierPayments, []),
+      savedSalesComparisons: mergeCollectionById(parsed.savedSalesComparisons, (dbStateRef.current as any)?.savedSalesComparisons, []),
+      teamChatThreads: mergeCollectionById(parsed.teamChatThreads, (dbStateRef.current as any)?.teamChatThreads, []),
+      teamChatMessages: mergeCollectionById(parsed.teamChatMessages, (dbStateRef.current as any)?.teamChatMessages, []),
+      supportChatThreads: mergeCollectionById(parsed.supportChatThreads, (dbStateRef.current as any)?.supportChatThreads, []),
+      supportChatMessages: mergeCollectionById(parsed.supportChatMessages, (dbStateRef.current as any)?.supportChatMessages, []),
     };
 
     // --- REMOTE APPLY: PRESERVE LOCAL DATA WHEN SERVER BLOB OMITS KEYS ---
@@ -4192,6 +4289,17 @@ export default function App() {
       setStories([]);
       setStoryViews([]);
       setShippingZones([]);
+      setQuotations([]);
+      setSalesReturns([]);
+      setStocktakes([]);
+      setOrderPayments([]);
+      setCustomerReceivables([]);
+      setSupplierPayments([]);
+      setSavedSalesComparisons([]);
+      setTeamChatThreads([]);
+      setTeamChatMessages([]);
+      setSupportChatThreads([]);
+      setSupportChatMessages([]);
     }
 
     // LOGIN DEADLOCK FIX (2026-09-07-05): on auth-only routes (/login, /register,
@@ -5556,6 +5664,17 @@ export default function App() {
     qcTemplates?: QCTemplate[];
     qcChecks?: BatchQCCheck[];
     productionAuditLogs?: ProductionAuditLog[];
+    quotations?: Quotation[];
+    salesReturns?: SalesReturn[];
+    stocktakes?: StocktakeSession[];
+    orderPayments?: OrderPayment[];
+    customerReceivables?: CustomerReceivable[];
+    supplierPayments?: SupplierPayment[];
+    savedSalesComparisons?: SavedSalesComparison[];
+    teamChatThreads?: TeamChatThread[];
+    teamChatMessages?: TeamChatMessage[];
+    supportChatThreads?: SupportChatThread[];
+    supportChatMessages?: SupportChatMessage[];
   }>) => {
     // Record cooldown timestamp to pause background synchronization polling
     lastLocalWriteTimeRef.current = Date.now();
@@ -5693,6 +5812,17 @@ export default function App() {
       qcTemplates: updatedFields.qcTemplates !== undefined ? updatedFields.qcTemplates : (current.qcTemplates || []),
       qcChecks: updatedFields.qcChecks !== undefined ? updatedFields.qcChecks : (current.qcChecks || []),
       productionAuditLogs: updatedFields.productionAuditLogs !== undefined ? updatedFields.productionAuditLogs : (current.productionAuditLogs || []),
+      quotations: updatedFields.quotations !== undefined ? updatedFields.quotations : ((current as any).quotations || []),
+      salesReturns: updatedFields.salesReturns !== undefined ? updatedFields.salesReturns : ((current as any).salesReturns || []),
+      stocktakes: updatedFields.stocktakes !== undefined ? updatedFields.stocktakes : ((current as any).stocktakes || []),
+      orderPayments: updatedFields.orderPayments !== undefined ? updatedFields.orderPayments : ((current as any).orderPayments || []),
+      customerReceivables: updatedFields.customerReceivables !== undefined ? updatedFields.customerReceivables : ((current as any).customerReceivables || []),
+      supplierPayments: updatedFields.supplierPayments !== undefined ? updatedFields.supplierPayments : ((current as any).supplierPayments || []),
+      savedSalesComparisons: updatedFields.savedSalesComparisons !== undefined ? updatedFields.savedSalesComparisons : ((current as any).savedSalesComparisons || []),
+      teamChatThreads: updatedFields.teamChatThreads !== undefined ? updatedFields.teamChatThreads : ((current as any).teamChatThreads || []),
+      teamChatMessages: updatedFields.teamChatMessages !== undefined ? updatedFields.teamChatMessages : ((current as any).teamChatMessages || []),
+      supportChatThreads: updatedFields.supportChatThreads !== undefined ? updatedFields.supportChatThreads : ((current as any).supportChatThreads || []),
+      supportChatMessages: updatedFields.supportChatMessages !== undefined ? updatedFields.supportChatMessages : ((current as any).supportChatMessages || []),
     };
     dbStateRef.current = nextState;
 
@@ -7813,10 +7943,13 @@ const activeCompany = companies.find(c => sameId(c.id, currentCompanyId));
         ...(currentUser?.storeId != null ? [currentUser.storeId] : [])
       ].map(id => sv(id)).filter((id, idx, arr) => id !== '' && arr.indexOf(id) === idx);
 
+      const isSingleStoreOnly = ['retailer', 'wholesaler'].includes(roleLower);
       if (userAssignedStoreIds.length > 0) {
         if (!isTopAdmin) result = result.filter(s => userAssignedStoreIds.some(sid => sameId(sid, s.id)));
       } else if (currentUser.storeId) {
         if (!isTopAdmin) result = result.filter(s => sameId(s.id, currentUser.storeId));
+      } else if (isSingleStoreOnly) {
+        result = [];
       } else if (userAssignedBranchIds.length > 0 && !isTopAdmin) {
         result = result.filter(s => userAssignedBranchIds.some(bid => sameId(bid, s.branchId)));
       } else if (isBranchScoped && currentUser.branchId) {
@@ -9849,11 +9982,18 @@ try {
     } catch {}
   };
 
-  const markAppNotificationRead = (id: number) => {
+  const markAppNotificationRead = (id: number | string, notif?: AppNotification) => {
     const cur = dbStateRef.current;
     saveAllData({
-      appNotifications: (cur.appNotifications || []).map(n => n.id === id ? { ...n, isRead: true } : n)
+      appNotifications: (cur.appNotifications || []).map(n => sameId(n.id, id) ? { ...n, isRead: true } : n)
     });
+    if (currentUser?.id) {
+      void ackNotificationOnServer({
+        notificationId: notif?.data?.notificationId || id,
+        userId: currentUser.id,
+        action: 'read'
+      });
+    }
   };
 
   const markCompanyNotificationsRead = (companyId: number | string | null) => {
@@ -9865,7 +10005,25 @@ try {
         return match && !n.isRead ? { ...n, isRead: true } : n;
       })
     });
+    if (currentUser?.id) {
+      void ackNotificationOnServer({ userId: currentUser.id, action: 'mark_all_read' });
+    }
   };
+
+  const handleNotificationClick = useCallback((notif: AppNotification) => {
+    markAppNotificationRead(notif.id, notif);
+    if (currentUser?.id) {
+      void ackNotificationOnServer({
+        notificationId: notif?.data?.notificationId || notif.id,
+        userId: currentUser.id,
+        action: 'click'
+      });
+    }
+    const targetPage = notif.data?.relatedPage || notif.data?.url;
+    if (targetPage && typeof targetPage === 'string') {
+      setCurrentPage(targetPage.replace(/^\//, ''));
+    }
+  }, [currentUser]);
 
   const markAllNotificationsRead = (identityPhone: string | null) => {
     const cur = dbStateRef.current;
@@ -10834,6 +10992,39 @@ try {
     toast.success(t('Salio la pochi limesasishwa kikamilifu!'));
     return { ok: true };
   };
+
+  const reconcileCompanyWalletCredit = useCallback((params: {
+    companyId: number;
+    amount: number;
+    description: string;
+    sourceCategory: WalletSourceCategory;
+    idempotencyKey: string;
+    reference?: string;
+    orderId?: number | null;
+    shiftId?: number | string | null;
+    storeId?: number | string | null;
+    createdAt?: string;
+  }) => {
+    const cur = dbStateRef.current;
+    const res = reconcileWalletCreditIdempotent({
+      wallets: cur.wallets || [],
+      walletTransactions: cur.walletTransactions || [],
+      companyId: params.companyId,
+      amount: params.amount,
+      description: params.description,
+      sourceCategory: params.sourceCategory,
+      idempotencyKey: params.idempotencyKey,
+      reference: params.reference,
+      orderId: params.orderId,
+      shiftId: params.shiftId,
+      storeId: params.storeId,
+      createdAt: params.createdAt,
+    });
+    if (res.applied && res.createdTxn) {
+      saveAllData({ wallets: res.wallets, walletTransactions: res.walletTransactions });
+    }
+    return res;
+  }, []);
 
   const saveStore = (storeData: Partial<Store> & { id?: number; name?: string }) => {
     const nowIso = new Date().toISOString();
@@ -14923,7 +15114,7 @@ try {
     // safeObjectValues makes Object.values(null/undefined) impossible to crash on.
     Array.from(new Set(safeObjectValues(rolePermissions).flat())).concat([
       'profile', 'report-tax-vat', 'report-predictive-ai', 'subscriptions',
-      'root-dashboard', 'tra-reports', 'root-disputes', 'manufacturing', 'agent-workspace'
+      'root-dashboard', 'tra-reports', 'root-disputes', 'manufacturing', 'agent-workspace', 'team-chat'
     ]),
   [rolePermissions]);
 
@@ -15011,7 +15202,7 @@ try {
     // Marketplace panels are available to every company staff member and Super Admin,
     // regardless of legacy stored allowedPages values.
     if (activeRoleIsSuper || activeCompanyId) {
-      pages = Array.from(new Set([...pages, 'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'affiliate-program', 'agent-workspace', 'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report']));
+      pages = Array.from(new Set([...pages, 'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'affiliate-program', 'agent-workspace', 'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report', 'team-chat']));
     }
 
     // ROOT_MANDATE: God Mode dashboard visible only to the root account
@@ -15167,7 +15358,7 @@ try {
   const getSupplierName = (id: number | string | null | undefined) => suppliers.find(s => sameId(s.id, id))?.name || 'Direct Supplier';
   const getProductName = (id: number | string | null | undefined) => stockItems.find(p => sameId(p.id, id))?.name || 'Product Item';
 
-  const formatStockQty = (qty: number, item: StockItem) => {
+  const formatStockQty = (qty: number, item: Partial<StockItem>) => {
     if (item.useSubUnitPricing && item.subUnitConversion && item.subUnitConversion > 1) {
       const mainUnits = Math.floor(qty / item.subUnitConversion);
       const subUnits = parseFloat((qty % item.subUnitConversion).toFixed(4));
@@ -15186,9 +15377,9 @@ try {
     return `${qty} ${item.unit || 'pcs'}`;
   };
 
-  const isItemLowStock = (p: StockItem, qty: number) => {
+  const isItemLowStock = (p: Partial<StockItem>, qty: number) => {
     const conversion = p.useSubUnitPricing ? (p.subUnitConversion || 1) : 1;
-    return (qty / conversion) <= p.lowStockQty;
+    return (qty / conversion) <= (p.lowStockQty || 0);
   };
 
   // --- SUB-PANEL RENDERS ---
@@ -15198,7 +15389,7 @@ try {
     const storeId = currentStoreId;
     const activeStoreIds = storeId ? [storeId] : visibleStores.map(s => s.id);
     
-    const storeStock = (p: StockItem) => {
+    const storeStock = (p: Partial<StockItem>) => {
       if (storeId) {
         return p.stock?.[storeId] || 0;
       }
@@ -15212,13 +15403,13 @@ try {
     };
     
     const totalStockValue = activeStockItems.reduce((acc, p) => acc + getItemValuation(p), 0);
-    const lowStockItems = activeStockItems.filter(p => {
-      if (storeId) {
-        return (p.stock?.[storeId] || 0) <= p.lowStockQty;
-      } else {
-        return activeStoreIds.some(sId => (p.stock?.[sId] || 0) <= p.lowStockQty) || activeStoreIds.length === 0;
-      }
-    });
+    const lowStockItems = filterProductsForStoreScope(activeStockItems, {
+      currentStoreId: storeId,
+      activeStoreIds
+    }).filter(p => isProductLowStockForScope(p, {
+      currentStoreId: storeId,
+      activeStoreIds
+    }));
     const lowStockCount = lowStockItems.length;
 
     const todayStr = new Date().toISOString().split('T')[0];
@@ -15263,7 +15454,18 @@ try {
       .filter(po => po.date === todayStr && po.status === 'Received' && activeStoreIds.some(sId => sameId(sId, po.storeId)))
       .reduce((acc, po) => acc + po.total, 0);
 
-    const receivables = customers.reduce((sum, c) => sum + (c.balance || 0), 0);
+    const canonicalDashRole = currentUser ? normalizeRole(currentUser) : '';
+    const isStoreScopedDash = !!storeId || canonicalDashRole === 'Retailer' || canonicalDashRole === 'Wholesaler' || canonicalDashRole === 'Store Admin';
+    const receivables = customers
+      .filter(c => {
+        if (activeCompanyScopeId && c.companyId != null && !sameId(c.companyId, activeCompanyScopeId)) return false;
+        if (isStoreScopedDash) {
+          if (c.storeId == null) return false;
+          return activeStoreIds.some(sid => sameId(sid, c.storeId));
+        }
+        return true;
+      })
+      .reduce((sum, c) => sum + (c.balance || 0), 0);
     const payables = activePurchaseOrders
       .filter(po => po.status === 'Pending' && activeStoreIds.some(sId => sameId(sId, po.storeId)))
       .reduce((sum, po) => sum + po.total, 0);
@@ -15485,6 +15687,38 @@ try {
           purchaseOrders={activePurchaseOrders}
           expenses={expenses}
         />
+
+        {/* Cash-Basis Sales Performance Panel (mounted above TOTAL INVENTORY VALUE) */}
+        {currentUser && (
+          <SalesPerformancePanel
+            currentUser={currentUser}
+            activeCompanyId={activeCompanyScopeId ?? null}
+            companyName={companyDisplayName}
+            baseCurrencySymbol={
+              activeCurrency === 'USD' ? '$'
+              : activeCurrency === 'TZS' ? 'TSh '
+              : activeCurrency === 'KES' ? 'KSh '
+              : activeCurrency === 'UGX' || activeCurrency === 'UGD' ? 'USh '
+              : activeCurrency === 'RWF' ? 'RF '
+              : activeCurrency === 'EUR' ? '€'
+              : activeCurrency === 'GBP' ? '£'
+              : `${activeCurrency} `
+            }
+            baseCurrencyCode={activeCurrency}
+            salesOrders={activeSalesOrders}
+            orderPayments={orderPayments}
+            stockItems={activeStockItems}
+            stores={visibleStores}
+            branches={branches}
+            customers={customers}
+            sellerWallets={wallets}
+            walletTransactions={walletTransactions}
+            savedComparisons={savedSalesComparisons}
+            onSavedComparisonsChange={(next) => saveAllData({ savedSalesComparisons: next })}
+            selectedBranchFilter={currentBranchId}
+            selectedStoreFilter={currentStoreId}
+          />
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {/* 1. Today's Turnover with Daily Growth Indicator */}
@@ -16059,7 +16293,10 @@ try {
           nextBatches[inspectTransfer.toStoreId] = destBatches;
         }
 
-        return { ...p, stock: nextStockObj, batches: nextBatches };
+        return registerStoreOnProduct(
+          { ...p, stock: nextStockObj, batches: nextBatches },
+          inspectTransfer.toStoreId
+        );
       }
       return p;
     });
@@ -16130,7 +16367,12 @@ try {
     const isRetailer = currentUser?.role === 'Retailer';
     const storeId = currentStoreId || 1;
     
-    const filteredStockItems = activeStockItems.filter(p => {
+    const scopedStockItems = filterProductsForStoreScope(activeStockItems, {
+      currentStoreId,
+      activeStoreIds: visibleStores.map(s => s.id)
+    });
+
+    const filteredStockItems = scopedStockItems.filter(p => {
       const matchesSearch = safeLower(p.name).includes(safeLower(stockSearchQuery)) || 
                             safeLower(p.code).includes(safeLower(stockSearchQuery));
       const matchesCategory = stockFilterCategory === '' || 
@@ -16140,10 +16382,8 @@ try {
 
       if (stockStatusFilter !== 'all') {
         const allowedStoreIds = visibleStores.map(s => s.id);
-        const globalStock = Object.entries(p.stock || {})
-          .filter(([sid]) => allowedStoreIds.includes(Number(sid)))
-          .reduce((sum, [_, qty]) => sum + (Number(qty) || 0), 0);
-        const isLow = isItemLowStock(p, p.stock?.[storeId] || 0);
+        const globalStock = getScopedStockQty(p, { currentStoreId, activeStoreIds: allowedStoreIds });
+        const isLow = isProductLowStockForScope(p, { currentStoreId, activeStoreIds: allowedStoreIds });
 
         if (stockStatusFilter === 'out_of_stock' && globalStock > 0) return false;
         if (stockStatusFilter === 'in_stock' && globalStock <= 0) return false;
@@ -16565,10 +16805,8 @@ try {
               <tbody className="divide-y divide-gray-100 font-semibold">
                 {paginatedStockItems.map((p, pIdx) => {
                   const allowedStoreIds = visibleStores.map(s => s.id);
-                  const globalStock = Object.entries(p.stock || {})
-                    .filter(([sid]) => allowedStoreIds.includes(Number(sid)))
-                    .reduce((sum, [_, qty]) => sum + (Number(qty) || 0), 0);
-                  const isLow = isItemLowStock(p, p.stock?.[storeId] || 0);
+                  const globalStock = getScopedStockQty(p, { currentStoreId, activeStoreIds: allowedStoreIds });
+                  const isLow = isProductLowStockForScope(p, { currentStoreId, activeStoreIds: allowedStoreIds });
                   const isExpanded = expandedStockIds.includes(p.id);
                   const totalCols = 11 + visibleStores.length + (!isRetailer ? 1 : 0);
                   
@@ -16708,10 +16946,12 @@ try {
                         </td>
                         <td className={`px-4 py-3 text-center font-bold ${globalStock === 0 ? 'text-rose-600' : 'text-gray-900'}`}>{formatStockQty(globalStock, p)}</td>
                         {visibleStores.map((s, sIdx) => {
-                          const itemStock = p.stock?.[s.id] || 0;
+                          const registeredHere = isProductRegisteredInStore(p, s.id);
+                          const itemStock = registeredHere ? (p.stock?.[s.id] || 0) : 0;
+                          const storeLow = registeredHere && isProductLowStockInStore(p, s.id);
                           return (
-                            <td key={s.id != null ? `st-td-${s.id}-${sIdx}` : `st-td-${sIdx}`} className={`px-4 py-3 text-center font-bold ${isItemLowStock(p, itemStock) ? 'text-amber-600' : 'text-gray-700'}`}>
-                              {formatStockQty(itemStock, p)}
+                            <td key={s.id != null ? `st-td-${s.id}-${sIdx}` : `st-td-${sIdx}`} className={`px-4 py-3 text-center font-bold ${!registeredHere ? 'text-gray-300' : storeLow ? 'text-amber-600' : 'text-gray-700'}`}>
+                              {registeredHere ? formatStockQty(itemStock, p) : '—'}
                             </td>
                           );
                         })}
@@ -17882,6 +18122,537 @@ try {
     toast.success(`Production Run #${run.runNumber} completed! Plant stock updated.`);
   }, [logAction, toast, saveAllData]);
 
+  // --- RESTORED OPERATIONAL HANDLERS ---
+  const handleSaveQuotation = (q: Quotation) => {
+    const cur = dbStateRef.current;
+    const list = (cur.quotations || []) as Quotation[];
+    const exists = list.some(x => x.id === q.id);
+    const next = exists ? list.map(x => x.id === q.id ? q : x) : [q, ...list];
+    saveAllData({ quotations: next });
+    toast.success(exists ? t('Quotation updated!') : t('Quotation created!'));
+    logAction(exists ? 'Updated Quotation' : 'Created Quotation', `${q.quoteNumber} (${q.status}) for ${q.customerName || 'Customer'}`);
+    if (q.companyId) {
+      const storeObj = stores.find(s => sameId(s.id, q.storeId));
+      const branchObj = branches.find(b => sameId(b.id, q.branchId ?? storeObj?.branchId));
+      const compObj = companies.find(c => sameId(c.id, q.companyId));
+      const pType: PushEventType = q.status === 'Accepted' || q.status === 'Approved' ? 'quotation_accepted' : q.status === 'Rejected' ? 'quotation_rejected' : 'quotation_created';
+      void dispatchPushEventToServer({
+        type: pType,
+        title: `Quotation ${q.quoteNumber} (${q.status})`,
+        body: `${q.customerName || 'Customer'} — ${formatMoney(q.total, activeCurrency, activeExchangeRate)}${storeObj ? ` — ${storeObj.name}` : ''}`,
+        companyId: q.companyId,
+        branchId: q.branchId ?? storeObj?.branchId ?? null,
+        storeId: q.storeId ?? null,
+        companyName: compObj?.name,
+        branchName: branchObj?.name,
+        storeName: storeObj?.name,
+        actorUserId: currentUser?.id ?? null,
+        relatedId: q.quoteNumber,
+        relatedPage: 'quotations',
+      });
+    }
+  };
+
+  const handleDeleteQuotation = (id: string) => {
+    const cur = dbStateRef.current;
+    const next = ((cur.quotations || []) as Quotation[]).filter(q => q.id !== id);
+    saveAllData({ quotations: next });
+    toast.success(t('Quotation deleted.'));
+  };
+
+  const handleConvertQuotationToSO = (
+    q: Quotation,
+    opts: { paymentMethod: 'Cash' | 'M-Pesa' | 'Bank' | 'Card' | 'Credit'; amountPaidNow: number; reference?: string }
+  ): { ok: boolean; error?: string; soNumber?: string } => {
+    const cur = dbStateRef.current;
+    const maxId = (cur.salesOrders || []).reduce((m, s) => Math.max(m, Number(s.id) || 0), 0);
+    const soNumber = `SO-${new Date().getFullYear()}-${String(maxId + 1001)}`;
+    const paidNow = round2(Math.max(0, Math.min(q.total, opts.amountPaidNow)));
+    const balDue = round2(Math.max(0, q.total - paidNow));
+    const paymentStatus: SalesOrder['paymentStatus'] =
+      balDue <= 0.005 ? 'Paid' : paidNow > 0.005 ? 'Partially Paid' : 'Credit';
+    const mappedMethod: SalesOrder['paymentMethod'] =
+      opts.paymentMethod === 'M-Pesa'
+        ? 'Mobile Money'
+        : opts.paymentMethod === 'Bank' || opts.paymentMethod === 'Card'
+          ? 'Bank'
+          : 'Cash';
+
+    const storeIdNum = Number(q.storeId || currentStoreId || visibleStores[0]?.id || 1);
+    const soItems: SOItem[] = (q.items || []).map(it => {
+      const prod = (cur.stockItems || []).find(p => sameId(p.id, it.productId));
+      return {
+        productId: Number(it.productId),
+        qty: Number(it.qty),
+        price: Number(it.unitPrice),
+        cost: Number(it.costPrice ?? prod?.purchasePrice ?? 0),
+        unitType: it.unitType || 'main',
+        subUnitName: it.subUnitName
+      };
+    });
+    const totalCost = soItems.reduce((sum, it) => sum + it.cost * it.qty, 0);
+    const newSO: SalesOrder = {
+      id: maxId + 1,
+      soNumber,
+      date: new Date().toISOString().split('T')[0],
+      customerId: Number(q.customerId || 0),
+      storeId: storeIdNum,
+      branchId: q.branchId,
+      companyId: q.companyId,
+      paymentMethod: mappedMethod,
+      paymentStatus,
+      amountPaid: paidNow,
+      balanceDue: balDue,
+      paymentReference: opts.reference,
+      priceType: q.priceType || 'Retail',
+      items: soItems,
+      total: q.total,
+      profit: round2(q.total - totalCost),
+      status: 'Completed'
+    };
+
+    const updatedStock = (cur.stockItems || []).map(p => {
+      const matched = (q.items || []).filter(it => sameId(it.productId, p.id));
+      if (matched.length === 0) return p;
+      const qtyOut = matched.reduce((s, it) => s + Number(it.qty || 0), 0);
+      const prevQty = Number(p.stock?.[storeIdNum] || 0);
+      return { ...p, stock: { ...(p.stock || {}), [storeIdNum]: Math.max(0, prevQty - qtyOut) } };
+    });
+
+    const updatedCustomers = balDue > 0 && q.customerId
+      ? (cur.customers || []).map(c => sameId(c.id, q.customerId) ? { ...c, balance: round2((Number(c.balance) || 0) + balDue) } : c)
+      : cur.customers;
+
+    const updatedQuotes = ((cur.quotations || []) as Quotation[]).map(x =>
+      x.id === q.id ? { ...x, status: 'Converted' as const, convertedOrderId: newSO.id, convertedSoNumber: soNumber } : x
+    );
+
+    saveAllData({
+      salesOrders: [newSO, ...(cur.salesOrders || [])],
+      stockItems: updatedStock,
+      customers: updatedCustomers,
+      quotations: updatedQuotes
+    });
+    toast.success(`Quotation ${q.quoteNumber} converted to ${soNumber}`);
+    logAction('Converted Quotation', `${q.quoteNumber} -> ${soNumber}`);
+    return { ok: true, soNumber };
+  };
+
+  const handleProcessSalesReturn = (payload: {
+    order: SalesOrder;
+    items: SalesReturnItem[];
+    refundMethod: SalesReturn['refundMethod'];
+    reason: string;
+    approvedBy?: string;
+  }): { ok: boolean; error?: string; createdReturn?: SalesReturn } => {
+    const cur = dbStateRef.current;
+    const existingReturns = ((cur.salesReturns || []) as SalesReturn[]).filter(r => sameId(r.orderId, payload.order.id));
+    const alreadyReturned: Record<string, number> = {};
+    existingReturns.forEach(r => {
+      (r.items || []).forEach(it => {
+        alreadyReturned[String(it.productId)] = (alreadyReturned[String(it.productId)] || 0) + Number(it.qty || 0);
+      });
+    });
+
+    const summary = computeSalesReturnSummary({
+      order: payload.order,
+      returnItems: payload.items,
+      alreadyReturnedQtyByProduct: alreadyReturned
+    });
+    if (!summary.valid) {
+      return { ok: false, error: summary.error };
+    }
+
+    const creditNoteNumber = `CN-${new Date().getFullYear()}-${String((cur.salesReturns || []).length + 1001)}`;
+    const companyIdResolved = payload.order.companyId ?? currentCompanyId ?? companies[0]?.id ?? 1;
+    const storeIdNum = Number(payload.order.storeId || currentStoreId || visibleStores[0]?.id || 1);
+    const createdReturn: SalesReturn = {
+      id: `ret_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      creditNoteNumber,
+      orderId: payload.order.id,
+      soNumber: payload.order.soNumber,
+      customerId: payload.order.customerId,
+      customerName: getCustomerName(payload.order.customerId),
+      companyId: companyIdResolved,
+      branchId: payload.order.branchId,
+      storeId: storeIdNum,
+      date: new Date().toISOString().split('T')[0],
+      items: payload.items,
+      totalRefund: summary.totalRefund,
+      refundMethod: payload.refundMethod,
+      reason: payload.reason,
+      status: 'Completed',
+      approvedBy: payload.approvedBy || currentUser?.name || currentUser?.username || 'Manager',
+      processedBy: currentUser?.name || currentUser?.username || 'Staff',
+      createdAt: new Date().toISOString()
+    };
+
+    const updatedStock = (cur.stockItems || []).map(p => {
+      const restockQty = summary.restockUnitsByProduct[p.id];
+      if (!restockQty || restockQty <= 0) return p;
+      const nextQty = (Number(p.stock?.[storeIdNum]) || 0) + restockQty;
+      return registerStoreOnProduct({ ...p, stock: { ...(p.stock || {}), [storeIdNum]: nextQty } }, storeIdNum);
+    });
+
+    let updatedCustomers = cur.customers;
+    if ((payload.refundMethod === 'Credit Adjustment' || payload.refundMethod === 'Store Credit') && payload.order.customerId) {
+      updatedCustomers = (cur.customers || []).map(c =>
+        sameId(c.id, payload.order.customerId)
+          ? { ...c, balance: round2(Math.max(0, (Number(c.balance) || 0) - summary.totalRefund)) }
+          : c
+      );
+    }
+
+    saveAllData({
+      salesReturns: [createdReturn, ...(cur.salesReturns || [])],
+      stockItems: updatedStock,
+      customers: updatedCustomers
+    });
+    logAction('Sales Return Processed', `${creditNoteNumber} on ${payload.order.soNumber} — ${formatMoney(summary.totalRefund, activeCurrency, activeExchangeRate)}`);
+    toast.success(`Credit Note ${creditNoteNumber} issued.`);
+    const storeObj = stores.find(s => sameId(s.id, storeIdNum));
+    const branchObj = branches.find(b => sameId(b.id, storeObj?.branchId ?? payload.order.branchId));
+    const compObj = companies.find(c => sameId(c.id, companyIdResolved));
+    void dispatchPushEventToServer({
+      type: 'return_approved',
+      title: `Return Approved: ${creditNoteNumber}`,
+      body: `${payload.order.soNumber} — Refund ${formatMoney(summary.totalRefund, activeCurrency, activeExchangeRate)}${storeObj ? ` — ${storeObj.name}` : ''}`,
+      companyId: companyIdResolved,
+      branchId: storeObj?.branchId ?? payload.order.branchId ?? null,
+      storeId: storeIdNum,
+      companyName: compObj?.name,
+      branchName: branchObj?.name,
+      storeName: storeObj?.name,
+      actorUserId: currentUser?.id ?? null,
+      relatedId: creditNoteNumber,
+      relatedPage: 'sales-returns',
+    });
+    return { ok: true, createdReturn };
+  };
+
+  const handleSaveStocktake = (session: StocktakeSession) => {
+    const cur = dbStateRef.current;
+    const list = (cur.stocktakes || []) as StocktakeSession[];
+    const exists = list.some(s => s.id === session.id);
+    const next = exists ? list.map(s => s.id === session.id ? session : s) : [session, ...list];
+    saveAllData({ stocktakes: next });
+    toast.success(session.status === 'Submitted' ? t('Stocktake submitted for approval!') : t('Stocktake saved!'));
+    logAction('Stocktake Saved', `${session.referenceNo || session.id} (${session.status})`);
+  };
+
+  const handleApproveStocktake = (sessionId: string) => {
+    const cur = dbStateRef.current;
+    const list = (cur.stocktakes || []) as StocktakeSession[];
+    const target = list.find(s => s.id === sessionId);
+    if (!target || target.status === 'Approved') return;
+
+    const updatedStock = (cur.stockItems || []).map(p => {
+      const countLine = (target.items || []).find(it => sameId(it.productId, p.id));
+      if (!countLine) return p;
+      return registerStoreOnProduct(
+        { ...p, stock: { ...(p.stock || {}), [target.storeId]: countLine.physicalQty } },
+        target.storeId
+      );
+    });
+    const nextSessions = list.map(s =>
+      s.id === sessionId
+        ? { ...s, status: 'Approved' as const, approvedBy: currentUser?.name || 'Manager', approvedAt: new Date().toISOString() }
+        : s
+    );
+    saveAllData({ stocktakes: nextSessions, stockItems: updatedStock });
+    toast.success(t('Stocktake variance approved & inventory updated!'));
+    logAction('Approved Stocktake', `${target.referenceNo || target.id}`);
+    const storeObj = stores.find(s => sameId(s.id, target.storeId));
+    const branchObj = branches.find(b => sameId(b.id, target.branchId ?? storeObj?.branchId));
+    const compObj = companies.find(c => sameId(c.id, target.companyId));
+    void dispatchPushEventToServer({
+      type: 'stocktake_approved',
+      title: `Stocktake Approved: ${target.referenceNo || target.id}`,
+      body: `Inventory adjusted for ${storeObj?.name || `Store #${target.storeId}`}`,
+      companyId: target.companyId ?? null,
+      branchId: target.branchId ?? storeObj?.branchId ?? null,
+      storeId: target.storeId,
+      companyName: compObj?.name,
+      branchName: branchObj?.name,
+      storeName: storeObj?.name,
+      actorUserId: currentUser?.id ?? null,
+      relatedId: target.referenceNo || target.id,
+      relatedPage: 'stocktake',
+    });
+  };
+
+  const handleRejectStocktake = (sessionId: string) => {
+    const cur = dbStateRef.current;
+    const next = ((cur.stocktakes || []) as StocktakeSession[]).map(s =>
+      s.id === sessionId ? { ...s, status: 'Rejected' as const } : s
+    );
+    saveAllData({ stocktakes: next });
+    toast.info(t('Stocktake rejected.'));
+  };
+
+  const handleRecordDebtPayment = async (payload: {
+    customer: Customer;
+    mode: 'fifo' | 'specific';
+    targetOrderId?: number | string | null;
+    amount: number;
+    method: 'Cash' | 'M-Pesa' | 'Bank' | 'Card';
+    reference: string;
+    paymentDate: string;
+  }) => {
+    const cur = dbStateRef.current;
+    const companyIdResolved = currentCompanyId ?? payload.customer.companyId ?? companies[0]?.id ?? 1;
+    const prevSummary = buildCustomerDebtSummary({
+      customer: payload.customer,
+      salesOrders: cur.salesOrders || [],
+      orderPayments: (cur.orderPayments || []) as OrderPayment[],
+      stores,
+      branches,
+      productNameResolver: (pid) => getProductName(pid),
+      companyIdFilter: companyIdResolved
+    });
+
+    const allocation = allocateDebtPayment({
+      mode: payload.mode,
+      targetOrderId: payload.targetOrderId,
+      amount: payload.amount,
+      unpaidOrders: prevSummary.unpaidOrders,
+      openingBalance: prevSummary.openingBalance,
+      method: payload.method,
+      reference: payload.reference,
+      paymentDate: payload.paymentDate,
+      receivedBy: currentUser?.name || currentUser?.username || 'Staff',
+      receivedById: currentUser?.id ?? null,
+      companyId: companyIdResolved,
+      branchId: currentBranchId,
+      storeId: currentStoreId ?? payload.customer.storeId ?? null,
+      customerId: payload.customer.id
+    });
+
+    const nextOrders = (cur.salesOrders || []).map(so => allocation.updatedOrdersMap.get(String(so.id)) || so);
+    const nextPayments = [...allocation.createdPayments, ...((cur.orderPayments || []) as OrderPayment[])];
+    const nextCustomers = (cur.customers || []).map(c =>
+      sameId(c.id, payload.customer.id) ? { ...c, balance: allocation.newRemainingBalance } : c
+    );
+
+    saveAllData({
+      salesOrders: nextOrders,
+      orderPayments: nextPayments,
+      customers: nextCustomers
+    });
+    if (allocation.appliedTotal > 0.005) {
+      const debtStoreObj = stores.find(s => sameId(s.id, currentStoreId ?? payload.customer.storeId));
+      reconcileCompanyWalletCredit({
+        companyId: Number(companyIdResolved),
+        amount: allocation.appliedTotal,
+        description: `Debt Repayment — ${payload.customer.name} (${allocation.receiptNumber})`,
+        sourceCategory: 'debt_repayment',
+        idempotencyKey: `debt_repay:${allocation.receiptNumber}`,
+        reference: allocation.receiptNumber,
+        storeId: debtStoreObj?.id ?? currentStoreId ?? null,
+        createdAt: new Date().toISOString()
+      });
+    }
+    logAction('Debt Repayment Recorded', `${payload.customer.name} paid ${formatMoney(allocation.appliedTotal, activeCurrency, activeExchangeRate)} (${allocation.receiptNumber})`);
+    toast.success(`Payment ${allocation.receiptNumber} recorded!`);
+
+    const storeObj = stores.find(s => sameId(s.id, currentStoreId ?? payload.customer.storeId));
+    const branchObj = branches.find(b => sameId(b.id, storeObj?.branchId ?? currentBranchId));
+    const compObj = companies.find(c => sameId(c.id, companyIdResolved));
+    void dispatchPushEventToServer({
+      type: 'customer_payment',
+      title: `Payment Received: ${allocation.receiptNumber}`,
+      body: `${payload.customer.name} paid ${formatMoney(allocation.appliedTotal, activeCurrency, activeExchangeRate)}${storeObj ? ` — ${storeObj.name}` : ''}`,
+      companyId: companyIdResolved,
+      branchId: storeObj?.branchId ?? currentBranchId ?? null,
+      storeId: storeObj?.id ?? currentStoreId ?? null,
+      companyName: compObj?.name,
+      branchName: branchObj?.name,
+      storeName: storeObj?.name,
+      actorUserId: currentUser?.id ?? null,
+      relatedId: allocation.receiptNumber,
+      relatedPage: 'report-sales-outstanding',
+    });
+
+    const updatedCustomer = nextCustomers.find(c => sameId(c.id, payload.customer.id)) || { ...payload.customer, balance: allocation.newRemainingBalance };
+    const updatedSummary = buildCustomerDebtSummary({
+      customer: updatedCustomer,
+      salesOrders: nextOrders,
+      orderPayments: nextPayments,
+      stores,
+      branches,
+      productNameResolver: (pid) => getProductName(pid),
+      companyIdFilter: companyIdResolved
+    });
+
+    return {
+      summary: updatedSummary,
+      receiptNumber: allocation.receiptNumber,
+      previousBalance: prevSummary.remainingBalance,
+      allocation
+    };
+  };
+
+  const handleRecordSupplierPayment = async (payload: {
+    supplier: Supplier;
+    mode: 'fifo' | 'specific';
+    targetPoId?: number | string | null;
+    amount: number;
+    method: 'Cash' | 'M-Pesa' | 'Bank' | 'Card';
+    reference: string;
+    paymentDate: string;
+  }) => {
+    const cur = dbStateRef.current;
+    const companyIdResolved = currentCompanyId ?? payload.supplier.companyId ?? companies[0]?.id ?? 1;
+    const summary = buildSupplierPayableSummary({
+      supplier: payload.supplier,
+      purchaseOrders: cur.purchaseOrders || [],
+      supplierPayments: (cur.supplierPayments || []) as SupplierPayment[],
+      stores,
+      branches,
+      productNameResolver: (pid) => getProductName(pid),
+      companyIdFilter: companyIdResolved
+    });
+
+    const alloc = allocateSupplierPayment({
+      mode: payload.mode,
+      targetPoId: payload.targetPoId,
+      amount: payload.amount,
+      unpaidPOs: summary.unpaidPOs,
+      method: payload.method,
+      reference: payload.reference,
+      paymentDate: payload.paymentDate,
+      paidBy: currentUser?.name || currentUser?.username || 'Staff',
+      paidById: currentUser?.id ?? null,
+      companyId: companyIdResolved,
+      branchId: currentBranchId,
+      storeId: currentStoreId,
+      supplierId: payload.supplier.id
+    });
+
+    const nextPOs = (cur.purchaseOrders || []).map(po => alloc.updatedPOsMap.get(String(po.id)) || po);
+    const nextSupplierPayments = [...alloc.createdPayments, ...((cur.supplierPayments || []) as SupplierPayment[])];
+    saveAllData({
+      purchaseOrders: nextPOs,
+      supplierPayments: nextSupplierPayments
+    });
+    logAction('Supplier Payment Recorded', `Paid ${payload.supplier.name} ${formatMoney(alloc.appliedTotal, activeCurrency, activeExchangeRate)} (${alloc.receiptNumber})`);
+    toast.success(`Supplier payment ${alloc.receiptNumber} recorded!`);
+    return { receiptNumber: alloc.receiptNumber, appliedTotal: alloc.appliedTotal };
+  };
+
+  const handleVerifyPosShift = (shiftId: number, status: 'Verified' | 'Flagged') => {
+    const cur = dbStateRef.current;
+    const next = (cur.posShifts || []).map(s =>
+      s.id === shiftId ? { ...s, verificationStatus: status, verifiedBy: currentUser?.name || 'Manager', verifiedAt: new Date().toISOString() } : s
+    );
+    saveAllData({ posShifts: next });
+    toast.success(`Shift #${shiftId} marked ${status}`);
+  };
+
+  const handleSaveReceiptSetup = async (companyId: string | number, setup: CompanyReceiptSetup) => {
+    const cur = dbStateRef.current;
+    const key = String(companyId);
+    const nextConfigs = {
+      ...(cur.settings?.receiptConfigsByCompany || {}),
+      [key]: { ...setup, companyId: key, isConfigured: true }
+    };
+    saveAllData({
+      settings: {
+        ...cur.settings,
+        receiptConfigsByCompany: nextConfigs
+      }
+    });
+    toast.success(t('Company receipt header details saved!'));
+  };
+
+  const handleSyncExpansionState = (patch: { companies?: Company[]; branches?: Branch[]; settings?: Settings }) => {
+    const nextFields: any = {};
+    if (patch.companies) nextFields.companies = patch.companies;
+    if (patch.branches) nextFields.branches = patch.branches;
+    if (patch.settings) nextFields.settings = patch.settings;
+    if (Object.keys(nextFields).length > 0) {
+      saveAllData(nextFields);
+    }
+  };
+
+  // First-login Push Notification Prompt + Service Worker click handler + Offline Queue drain
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    try {
+      const dismissed = localStorage.getItem('tradecore_push_prompt_dismissed');
+      if (!dismissed && getBrowserPushPermission() === 'default') {
+        setPushPromptOpen(true);
+      }
+    } catch {}
+
+    const drainQueued = async () => {
+      try {
+        const queued = await drainOfflinePushQueue(currentUser.id);
+        if (!Array.isArray(queued) || queued.length === 0) return;
+        const cur = dbStateRef.current;
+        const existing = cur.appNotifications || [];
+        const existingIds = new Set(existing.map(n => String(n.data?.notificationId || n.id)));
+        const additions: AppNotification[] = queued
+          .filter(q => q && !existingIds.has(String(q.id)))
+          .map(q => ({
+            id: Number(String(q.id).replace(/\D/g, '').slice(-9)) || Date.now(),
+            type: q.type || 'general',
+            title: q.title || 'Notification',
+            message: q.body || '',
+            companyId: q.companyId ?? undefined,
+            branchId: q.branchId ?? null,
+            storeId: q.storeId ?? null,
+            companyName: q.companyName,
+            branchName: q.branchName,
+            storeName: q.storeName,
+            targetUserId: q.targetUserId ?? currentUser.id,
+            targetRole: q.targetRole,
+            isRead: false,
+            createdAt: q.sentAt || new Date().toISOString(),
+            data: {
+              url: q.relatedPage,
+              relatedPage: q.relatedPage,
+              relatedId: q.relatedId,
+              notificationId: q.id
+            }
+          }));
+        if (additions.length > 0) {
+          saveAllData({ appNotifications: [...additions, ...existing].slice(0, 300) });
+          playNotificationChime(true);
+          toast.info(`Delivered ${additions.length} offline notification(s).`);
+        }
+      } catch {}
+    };
+
+    void drainQueued();
+    const onOnline = () => { void drainQueued(); };
+    window.addEventListener('online', onOnline);
+
+    const onSwMessage = (ev: MessageEvent) => {
+      if (ev.data?.type === 'NOTIFICATION_CLICK' && ev.data?.relatedPage) {
+        setCurrentPage(String(ev.data.relatedPage).replace(/^\//, ''));
+      }
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const np = sp.get('notif_page');
+      if (np) {
+        setCurrentPage(np.replace(/^\//, ''));
+      }
+    } catch {}
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [currentUser?.id]);
+
   // --- RENDERS MAIN BODY ACCORDING TO NAV PAGE ---
   const renderMainContent = () => {
     // Guaranteed Agent Guard: Agents never access operational dashboard, always their workspace in AffiliateProgramPanel
@@ -17985,6 +18756,94 @@ try {
         );
       case 'purchase-order': return renderPurchaseOrders();
       case 'sales-order': return renderSalesOrders();
+      case 'branch-overview':
+        return (
+          <PanelErrorBoundary panelName="Branch Command">
+            <BranchOverviewPanel
+              branches={branches}
+              stores={stores}
+              salesOrders={activeSalesOrders}
+              expenses={activeExpenses}
+              posShifts={posShifts}
+              stockItems={activeStockItems}
+              currentCompanyId={currentCompanyId}
+              currentBranchId={currentBranchId}
+              currentUser={currentUser}
+              currency={activeCurrency}
+              exchangeRate={activeExchangeRate}
+              onSelectStoreContext={(sid, bid) => {
+                setCurrentBranchId(String(bid));
+                setCurrentStoreId(String(sid));
+                setCurrentPage('dashboard');
+              }}
+              t={t}
+            />
+          </PanelErrorBoundary>
+        );
+      case 'stocktake':
+        return (
+          <PanelErrorBoundary panelName="Stocktake">
+            <StocktakePanel
+              stocktakes={stocktakes}
+              stockItems={activeStockItems}
+              stores={visibleStores}
+              currentCompanyId={currentCompanyId}
+              currentBranchId={currentBranchId}
+              currentStoreId={currentStoreId}
+              currentUser={currentUser}
+              currency={activeCurrency}
+              exchangeRate={activeExchangeRate}
+              onSaveStocktake={handleSaveStocktake}
+              onApproveStocktake={handleApproveStocktake}
+              onRejectStocktake={handleRejectStocktake}
+              t={t}
+            />
+          </PanelErrorBoundary>
+        );
+      case 'quotations':
+        return (
+          <PanelErrorBoundary panelName="Quotations / Proforma">
+            <QuotationsPanel
+              quotations={quotations}
+              customers={customers}
+              stockItems={activeStockItems}
+              stores={visibleStores}
+              currentCompanyId={currentCompanyId}
+              currentBranchId={currentBranchId}
+              currentStoreId={currentStoreId}
+              currentUser={currentUser}
+              settings={settings}
+              currency={activeCurrency}
+              exchangeRate={activeExchangeRate}
+              onSaveQuotation={handleSaveQuotation}
+              onDeleteQuotation={handleDeleteQuotation}
+              onConvertQuotationToSO={handleConvertQuotationToSO}
+              t={t}
+            />
+          </PanelErrorBoundary>
+        );
+      case 'sales-returns':
+        return (
+          <PanelErrorBoundary panelName="Returns & Credit Notes">
+            <ReturnsPanel
+              salesReturns={salesReturns}
+              salesOrders={activeSalesOrders}
+              customers={customers}
+              stockItems={activeStockItems}
+              stores={visibleStores}
+              users={activeUsers}
+              settings={settings}
+              currentCompanyId={currentCompanyId}
+              currentBranchId={currentBranchId}
+              currentStoreId={currentStoreId}
+              currentUser={currentUser}
+              currency={activeCurrency}
+              exchangeRate={activeExchangeRate}
+              onProcessSalesReturn={handleProcessSalesReturn}
+              t={t}
+            />
+          </PanelErrorBoundary>
+        );
       case 'expenses':
         return (
           <PanelErrorBoundary panelName="Expenses">
@@ -17997,6 +18856,9 @@ try {
               currency={activeCurrency}
               exchangeRate={activeExchangeRate}
               isAdmin={isAdminScopeUser(currentUser)}
+              currentUser={currentUser}
+              settings={settings}
+              onUpdateSettings={(next) => saveAllData({ settings: next })}
               logAction={logAction}
               onUpdateExpenses={(newExpenses) => saveAllData({ expenses: newExpenses })}
               translate={t}
@@ -18012,6 +18874,11 @@ try {
               salesOrders={activeSalesOrders}
               purchaseOrders={activePurchaseOrders}
               stores={stores}
+              companies={companies}
+              branches={branches}
+              settings={settings}
+              currentCompanyId={currentCompanyId}
+              onSaveReceiptSetup={handleSaveReceiptSetup}
               customers={customers}
               suppliers={suppliers}
               stockItems={activeStockItems}
@@ -18045,6 +18912,12 @@ try {
               stockItems={activeData.stockItems}
               customers={customers}
               suppliers={suppliers}
+              orderPayments={orderPayments}
+              supplierPayments={supplierPayments}
+              salesReturns={salesReturns}
+              stocktakes={stocktakes}
+              settings={settings}
+              onUpdateSettings={(next) => saveAllData({ settings: next })}
               onSelectCompany={(id) => setCurrentCompanyId(id)}
               onSaveAccounts={(next) => {
                 setAccountingAccounts(next);
@@ -18162,6 +19035,8 @@ try {
           <ImportData
             currentPage={currentPage}
             stores={stores}
+            currentStoreId={currentStoreId}
+            currentCompanyId={currentCompanyId}
             stockItems={activeStockItems}
             customers={customers}
             suppliers={suppliers}
@@ -18179,6 +19054,7 @@ try {
       case 'report-purchase':
       case 'report-sales-outstanding':
       case 'report-purchase-outstanding':
+      case 'supplier-payables':
       case 'report-lowstock':
       case 'report-po-details':
       case 'report-shifts':
@@ -18187,7 +19063,7 @@ try {
         return (
           <PanelErrorBoundary panelName="Report">
           <Reports
-            currentPage={currentPage}
+            currentPage={currentPage === 'supplier-payables' ? 'report-purchase-outstanding' : currentPage}
             salesOrders={activeSalesOrders}
             purchaseOrders={activePurchaseOrders}
             stockItems={activeStockItems}
@@ -18205,6 +19081,14 @@ try {
             translate={t}
             posShifts={posShifts}
             taxes={getActiveTaxes()}
+            orderPayments={orderPayments}
+            customerReceivables={customerReceivables}
+            supplierPayments={supplierPayments}
+            settings={settings}
+            currentUser={currentUser}
+            onRecordDebtPayment={handleRecordDebtPayment}
+            onRecordSupplierPayment={handleRecordSupplierPayment}
+            onVerifyPosShift={handleVerifyPosShift}
           />
           </PanelErrorBoundary>
         );
@@ -18279,6 +19163,11 @@ try {
           <SubscriptionManagementPanel
             meta={subscriptionMeta}
             companies={companies}
+            branches={branches}
+            stores={stores}
+            settings={settings}
+            currencies={activeCurrencies}
+            currentUser={currentUser}
             currentUserName={currentUser?.name || currentUser?.username || 'Super Admin'}
             translate={t}
             currency={activeCurrency}
@@ -18288,6 +19177,8 @@ try {
             onReject={handleRejectRequest}
             onRenew={handleRenewCompany}
             onDeleteCompany={handleDeleteCompany}
+            onSyncExpansionState={handleSyncExpansionState}
+            onLogAction={logAction}
             contactMessages={contactMessages}
             onMarkContactAnswered={handleMarkContactAnswered}
             onDeleteContactMessage={handleDeleteContactMessage}
@@ -18679,8 +19570,57 @@ try {
             onUpdateDeliveryStatus={updateDeliveryStatus}
             onToggleLiveStream={(streamId, live) => live ? startLiveStream(streamId) : endLiveStream(streamId)}
             logAction={logAction}
+            onUpdateBranches={(next) => saveAllData({ branches: next })}
+            onSyncExpansionState={handleSyncExpansionState}
           />
         );
+      case 'team-chat':
+      case 'support-chat': {
+        if (!currentUser) return null;
+        if (currentPage === 'support-chat' && !canAccessSupportChat(currentUser)) {
+          return (
+            <div className="p-6 bg-red-50 border border-red-200 text-red-800 rounded-2xl max-w-xl mx-auto mt-6">
+              <h3 className="text-base font-bold mb-1">{t('Access Denied')}</h3>
+              <p className="text-sm">{t('Support Chat is restricted to Company Admin and Super Admin accounts only.')}</p>
+            </div>
+          );
+        }
+        return (
+          <PanelErrorBoundary panelName="Team Chat">
+            <TeamChatPanel
+              currentUser={currentUser}
+              activeCompanyId={activeCompanyScopeId ?? null}
+              companies={companies}
+              users={users}
+              branches={branches}
+              stores={stores}
+              stockItems={activeStockItems}
+              salesOrders={activeSalesOrders}
+              baseCurrencySymbol={
+                activeCurrency === 'USD' ? '$'
+                : activeCurrency === 'TZS' ? 'TSh '
+                : activeCurrency === 'KES' ? 'KSh '
+                : activeCurrency === 'UGX' || activeCurrency === 'UGD' ? 'USh '
+                : activeCurrency === 'RWF' ? 'RF '
+                : activeCurrency === 'EUR' ? '€'
+                : activeCurrency === 'GBP' ? '£'
+                : `${activeCurrency} `
+              }
+              initialTab={currentPage === 'support-chat' ? 'support' : 'team'}
+              teamThreads={teamChatThreads}
+              teamMessages={teamChatMessages}
+              supportThreads={supportChatThreads}
+              supportMessages={supportChatMessages}
+              onTeamThreadsChange={(next) => saveAllData({ teamChatThreads: next })}
+              onTeamMessagesChange={(next) => saveAllData({ teamChatMessages: next })}
+              onSupportThreadsChange={(next) => saveAllData({ supportChatThreads: next })}
+              onSupportMessagesChange={(next) => saveAllData({ supportChatMessages: next })}
+              onNavigateToOrder={() => setCurrentPage('sales-order')}
+              onNavigateToProduct={() => setCurrentPage('stock-items')}
+            />
+          </PanelErrorBoundary>
+        );
+      }
       // Fallback placeholders for reports, dynamic configurations etc.
       default:
         return (
@@ -19286,19 +20226,13 @@ try {
     );
   }
 
-  // Calculate low stock items count
-  const lowStockCount = stockItems.filter(item => {
-    if (currentStoreId) {
-      return (item.stock?.[currentStoreId] || 0) <= item.lowStockQty;
-    } else {
-      // If no store is selected, check if any of the stores are low. BUILD 2026-09-08-22:
-      // item.stock can be undefined/null on legacy or partial rows — safeObjectValues/
-      // safeObjectKeys normalize to [] so the filter never throws
-      // "Cannot convert undefined or null to object".
-      const stockVals = safeObjectValues(item.stock);
-      return stockVals.some(qty => qty <= item.lowStockQty) || safeObjectKeys(item.stock).length === 0;
-    }
-  }).length;
+  // Calculate low stock items count strictly for registered stores
+  const lowStockCount = activeStockItems.filter(item =>
+    isProductLowStockForScope(item, {
+      currentStoreId,
+      activeStoreIds: visibleStores.map(s => s.id)
+    })
+  ).length;
 
   // Check if company subscription is expired, unapproved, pending approval or demo-expired
   const gateCompany = currentUser?.companyId ? companies.find(c => sameId(c.id, currentUser.companyId)) : undefined;
@@ -19720,6 +20654,22 @@ try {
           unreadOrderNotifs={(appNotifications || []).filter(n => !n.isRead && n.type === 'order_update' && (!n.companyId || (currentCompanyId && sameId(n.companyId, currentCompanyId)) || isSuperScopeUser(currentUser))).length}
           unreadSmartNotifs={(appNotifications || []).filter(n => !n.isRead && (n.type === 'deal_update' || n.type === 'installment_update' || n.type === 'offer_update') && (!n.companyId || (currentCompanyId && sameId(n.companyId, currentCompanyId)) || isSuperScopeUser(currentUser))).length}
           manufacturingAlertCount={(productionRuns || []).filter(r => (!currentCompanyId || sameId(r.companyId, currentCompanyId)) && (r.status === 'Planned' || r.status === 'In-Progress' || r.status === 'Quality Check')).length}
+          unreadChatCount={(() => {
+            if (!currentUser) return 0;
+            const myId = String(currentUser.id);
+            const coId = activeCompanyScopeId;
+            const myThreads = new Set((teamChatThreads || []).filter(th => (!coId || sameId(th.companyId, coId)) && (th.memberUserIds || []).some(uid => sameId(uid, myId))).map(th => String(th.id)));
+            const teamUnread = (teamChatMessages || []).filter(m => myThreads.has(String(m.threadId)) && !m.isDeleted && !sameId(m.senderUserId, myId) && !m.readBy?.[myId]).length;
+            let supportUnread = 0;
+            if (canAccessSupportChat(currentUser)) {
+              if (isSuperAdminUser(currentUser)) {
+                supportUnread = (supportChatThreads || []).reduce((sum, th) => sum + (Number(th.unreadForSuperAdmin) || 0), 0);
+              } else {
+                supportUnread = (supportChatThreads || []).filter(th => !coId || sameId(th.companyId, coId)).reduce((sum, th) => sum + (Number(th.unreadForCompanyAdmin) || 0), 0);
+              }
+            }
+            return teamUnread + supportUnread;
+          })()}
         />
       </div>
 
@@ -19742,6 +20692,22 @@ try {
               unreadOrderNotifs={(appNotifications || []).filter(n => !n.isRead && n.type === 'order_update' && (!n.companyId || (currentCompanyId && sameId(n.companyId, currentCompanyId)) || isSuperScopeUser(currentUser))).length}
               unreadSmartNotifs={(appNotifications || []).filter(n => !n.isRead && (n.type === 'deal_update' || n.type === 'installment_update' || n.type === 'offer_update') && (!n.companyId || (currentCompanyId && sameId(n.companyId, currentCompanyId)) || isSuperScopeUser(currentUser))).length}
               manufacturingAlertCount={(productionRuns || []).filter(r => (!currentCompanyId || sameId(r.companyId, currentCompanyId)) && (r.status === 'Planned' || r.status === 'In-Progress' || r.status === 'Quality Check')).length}
+              unreadChatCount={(() => {
+                if (!currentUser) return 0;
+                const myId = String(currentUser.id);
+                const coId = activeCompanyScopeId;
+                const myThreads = new Set((teamChatThreads || []).filter(th => (!coId || sameId(th.companyId, coId)) && (th.memberUserIds || []).some(uid => sameId(uid, myId))).map(th => String(th.id)));
+                const teamUnread = (teamChatMessages || []).filter(m => myThreads.has(String(m.threadId)) && !m.isDeleted && !sameId(m.senderUserId, myId) && !m.readBy?.[myId]).length;
+                let supportUnread = 0;
+                if (canAccessSupportChat(currentUser)) {
+                  if (isSuperAdminUser(currentUser)) {
+                    supportUnread = (supportChatThreads || []).reduce((sum, th) => sum + (Number(th.unreadForSuperAdmin) || 0), 0);
+                  } else {
+                    supportUnread = (supportChatThreads || []).filter(th => !coId || sameId(th.companyId, coId)).reduce((sum, th) => sum + (Number(th.unreadForCompanyAdmin) || 0), 0);
+                  }
+                }
+                return teamUnread + supportUnread;
+              })()}
             />
           </div>
         </div>
@@ -19775,6 +20741,7 @@ try {
             }
           }}
           onNavigate={(page) => setCurrentPage(page)}
+          onNotificationClick={handleNotificationClick}
           language={activeLanguage}
           onLanguageChange={(lang) => { setUserAdminLanguage(lang); syncDocumentLang(lang); }}
           appNotifications={appNotifications}
@@ -20132,6 +21099,11 @@ try {
         salesOrders={activeSalesOrders}
         currentStoreId={currentStoreId}
         stores={visibleStores}
+        companies={companies}
+        branches={branches}
+        orderPayments={orderPayments}
+        customerReceivables={customerReceivables}
+        users={users}
         saveAllData={saveAllData}
         logAction={logAction}
         settings={settings}
@@ -20141,6 +21113,7 @@ try {
         expenses={activeExpenses}
         currency={activeCurrency}
         exchangeRate={activeExchangeRate}
+        onReconcileWalletCredit={reconcileCompanyWalletCredit}
       />
 
       {/* PO order Modal */}
@@ -20292,19 +21265,22 @@ try {
                   : (imageUrl ? [imageUrl] : []);
                 const primaryImage = resolvedImages[0] || imageUrl || '';
 
+                const selectedStoresToReg = registeredStoreIdsInput.length > 0
+                  ? registeredStoreIdsInput
+                  : (currentStoreId != null && String(currentStoreId).trim() !== ''
+                      ? [normalizeStoreId(currentStoreId)]
+                      : visibleStores.slice(0, 1).map(s => s.id));
+
                 if (editingStockItem) {
-                  // ISOLATED MICRO-UPDATE (PATCH-style): commit ONLY this record via
-                  // mutateCollectionRecord (atomic functional setState + per-record
-                  // optimistic lock + HTTP 200/recordId ack). We never rewrite the whole
-                  // stockItems array to the server, so a background sync can't roll the
-                  // edit back or resurrect an older snapshot of this product.
                   const userCo = (currentUser as any)?.companyId ?? (currentUser as any)?.company_id;
                   const targetProductCompId = !isSuperScopeUser(currentUser) && userCo != null
                     ? String(userCo)
                     : (currentCompanyId != null ? String(currentCompanyId) : (userCo != null ? String(userCo) : 1));
+                  const storeScopeFields = buildStoreScopedProductFields(selectedStoresToReg, editingStockItem.stock, editingStockItem.storeId);
 
                   const editedProduct: any = {
                     ...editingStockItem,
+                    ...storeScopeFields,
                     companyId: editingStockItem.companyId || (editingStockItem as any).company_id || targetProductCompId,
                     company_id: editingStockItem.companyId || (editingStockItem as any).company_id || targetProductCompId,
                     name, code, category: cat, unit,
@@ -20329,9 +21305,8 @@ try {
                   toast.success(t('Product parameters updated successfully!'));
                 } else {
                   const maxId = stockItems.length > 0 ? Math.max(...stockItems.map(p => p.id)) : 0;
-                  const pStockObj: Record<number, number> = {};
-                  stores.forEach(s => { pStockObj[s.id] = 0; });
-                  
+                  const storeScopeFields = buildStoreScopedProductFields(selectedStoresToReg, {}, selectedStoresToReg[0] ?? null);
+
                   const userCo = (currentUser as any)?.companyId ?? (currentUser as any)?.company_id;
                   const targetCompId = !isSuperScopeUser(currentUser) && userCo != null
                     ? String(userCo)
@@ -20341,7 +21316,7 @@ try {
                     companyId: targetCompId,
                     company_id: targetCompId,
                     name, code, category: cat, unit,
-                    stock: pStockObj,
+                    ...storeScopeFields,
                     purchasePrice: finalPPrice, retailPrice: finalRPrice, wholesalePrice: finalWPrice, partnerPrice: finalPartnerPrice,
                     lowStockQty: lowLimit,
                     imageUrl: primaryImage,
@@ -20358,8 +21333,6 @@ try {
                     storePrices: Object.keys(processedStorePrices).length > 0 ? processedStorePrices : undefined,
                     updated_at: Date.now()
                   };
-                  // ISOLATED MICRO-UPDATE: commit ONLY the new record (atomic append +
-                  // per-record lock + ack), avoiding any mass full-array overwrite.
                   void mutateCollectionRecord('stockItems', 'upsert', newProduct.id, newProduct);
                   logAction('Created Product', `Registered new inventory SKU: ${code}`);
                   toast.success(t('New product registered successfully!'));
@@ -20608,6 +21581,44 @@ try {
                   })()}
                 </select>
               </div>
+              {visibleStores.length > 0 && (
+                <div className="space-y-1.5 border border-gray-200 rounded-xl p-3 bg-slate-50/70">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-gray-700">{t('Registered Stores (Independent Inventory)')}</label>
+                    <span className="text-[10px] font-semibold text-gray-500">{registeredStoreIdsInput.length} {t('selected')}</span>
+                  </div>
+                  <p className="text-[10px] text-gray-500">
+                    {t('Only selected stores will stock and display this product. Unselected stores will never see it as Low Stock.')}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {visibleStores.map(st => {
+                      const checked = registeredStoreIdsInput.some(id => sameId(id, st.id));
+                      return (
+                        <label
+                          key={`reg-st-${st.id}`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition ${
+                            checked ? 'bg-brand/10 border-brand text-brand' : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setRegisteredStoreIdsInput(prev =>
+                                checked
+                                  ? (prev.length > 1 ? prev.filter(x => !sameId(x, st.id)) : prev)
+                                  : [...prev, st.id]
+                              );
+                            }}
+                            className="accent-brand"
+                          />
+                          <span>{st.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-gray-700">Selling Unit (Measurement)</label>
                 <select
@@ -21855,6 +22866,22 @@ try {
         defaultCurrency={activeCurrency}
         defaultTaxRate={activeVatRate}
       />
+
+      {currentUser && (
+        <PushPromptModal
+          isOpen={pushPromptOpen}
+          currentUser={currentUser}
+          onAllowSuccess={() => {
+            try { localStorage.setItem('tradecore_push_prompt_dismissed', 'allow'); } catch {}
+            setPushPromptOpen(false);
+            toast.success(t('Notifications enabled for your device!'));
+          }}
+          onLater={() => {
+            try { localStorage.setItem('tradecore_push_prompt_dismissed', 'later'); } catch {}
+            setPushPromptOpen(false);
+          }}
+        />
+      )}
 
       {/* Toast Notifications Container */}
       <div className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">

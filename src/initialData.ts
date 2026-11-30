@@ -270,7 +270,7 @@ export const defaultSettings: Settings = {
 
 export const defaultRolePermissions: Record<string, string[]> = {
   'Super Admin': [
-    'dashboard', 'stock-items', 'manufacturing', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+    'dashboard', 'branch-overview', 'stock-items', 'stocktake', 'manufacturing', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
     'companies', 'branches', 'stores', 'customers', 'suppliers', 'categories', 'taxes', 'data-recovery', 'exchange-rate',
     'import-stock', 'import-customers', 'import-suppliers',
     'report-transaction', 'report-financial', 'report-daily', 'report-monthly', 'report-sales', 'report-purchase',
@@ -278,45 +278,54 @@ export const defaultRolePermissions: Record<string, string[]> = {
     'report-unit-velocity', 'report-tax-vat', 'report-predictive-ai',
     'user-info', 'user-access', 'subscriptions',
     'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat',
     'root-dashboard', 'tra-reports', 'root-disputes'
   ],
   'Admin': [
-    'dashboard', 'stock-items', 'manufacturing', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+    'dashboard', 'branch-overview', 'stock-items', 'stocktake', 'manufacturing', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
     'branches', 'stores', 'customers', 'suppliers', 'categories', 'taxes', 'data-recovery', 'exchange-rate',
     'import-stock', 'import-customers', 'import-suppliers',
     'report-transaction', 'report-financial', 'report-daily', 'report-monthly', 'report-sales', 'report-purchase',
     'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock', 'report-po-details', 'report-shifts',
     'report-unit-velocity', 'report-tax-vat', 'report-predictive-ai',
     'user-info', 'user-access',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat'
   ],
   'Retailer': [
-    'dashboard', 'stock-items', 'sales-order', 'expenses', 'receipts', 'ai-copilot',
+    'dashboard', 'stock-items', 'quotations', 'sales-order', 'sales-returns', 'expenses', 'receipts', 'ai-copilot',
     'report-transaction', 'report-daily', 'report-sales', 'report-sales-outstanding', 'report-lowstock', 'report-shifts',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat'
   ],
   'Wholesaler': [
-    'dashboard', 'stock-items', 'manufacturing', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'ai-copilot',
+    'dashboard', 'stock-items', 'stocktake', 'manufacturing', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'ai-copilot',
     'import-stock', 'import-customers', 'import-suppliers',
     'report-transaction', 'report-daily', 'report-sales', 'report-purchase',
     'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock', 'report-po-details', 'report-shifts',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat'
   ],
   'Store Admin': [
-    'dashboard', 'stock-items', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+    'dashboard', 'stock-items', 'stocktake', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
     'report-transaction', 'report-daily', 'report-sales', 'report-purchase',
     'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock', 'report-po-details', 'report-shifts',
     'report-unit-velocity', 'report-tax-vat',
     'user-info',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat'
   ],
   'Branch Administrator': [
-    'dashboard', 'stock-items', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+    'dashboard', 'branch-overview', 'stock-items', 'stocktake', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
     'report-transaction', 'report-daily', 'report-sales', 'report-purchase',
     'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock', 'report-po-details', 'report-shifts',
     'report-unit-velocity', 'report-tax-vat',
     'user-info',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'qr-code-yangu', 'sauti-search', 'tra-report',
+    'team-chat'
+  ],
+  'Agent': [
+    'affiliate-program', 'agent-workspace', 'team-chat', 'profile'
   ]
 };
 

@@ -6,7 +6,7 @@ import {
   Database, FileUp, BarChart3, Users, UserCircle, LogOut, ChevronDown, Store,
   ChevronLeft, ChevronRight, Settings as SettingsIcon, Sparkles, BadgeCheck, Crown,
   Wallet, Share2, Tags, HandCoins, CalendarClock, Bike, Video, Gift, MessageCircle,
-  QrCode, Mic, Landmark, Scale, Factory
+  QrCode, Mic, Landmark, Scale, Factory, GitBranch, ClipboardCheck, RotateCcw
 } from 'lucide-react';
 import PWAInstallButton from './PWAInstallButton';
 
@@ -26,6 +26,7 @@ interface SidebarProps {
   unreadOrderNotifs?: number;
   unreadSmartNotifs?: number;
   manufacturingAlertCount?: number;
+  unreadChatCount?: number;
 }
 
 /**
@@ -63,7 +64,8 @@ function SidebarInner({
   onRegisterPushSubscription,
   unreadOrderNotifs = 0,
   unreadSmartNotifs = 0,
-  manufacturingAlertCount = 0
+  manufacturingAlertCount = 0,
+  unreadChatCount = 0
 }: SidebarProps) {
   // Read stable user from localStorage — never re-read on applyData
   const stableUser = useMemo(() => readStableUser(), []);
@@ -90,14 +92,14 @@ function SidebarInner({
   // menu so core panels never unmount. This is a pure safety net — App.tsx's
   // allowedPages already guarantees a non-empty authoritative list.
   const DEFAULT_OPERATIONAL_PAGES = [
-    'dashboard', 'stock-items', 'manufacturing', 'purchase-order', 'sales-order', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
+    'dashboard', 'branch-overview', 'stock-items', 'stocktake', 'manufacturing', 'purchase-order', 'quotations', 'sales-order', 'sales-returns', 'supplier-payables', 'expenses', 'receipts', 'accounting', 'tally', 'ai-copilot',
     'companies', 'branches', 'stores', 'customers', 'suppliers', 'categories', 'taxes', 'data-recovery', 'exchange-rate',
     'import-stock', 'import-customers', 'import-suppliers',
     'report-transaction', 'report-financial', 'report-daily', 'report-monthly', 'report-sales', 'report-purchase',
     'report-sales-outstanding', 'report-purchase-outstanding', 'report-lowstock', 'report-po-details', 'report-shifts',
     'report-unit-velocity', 'report-tax-vat', 'report-predictive-ai',
     'user-info', 'user-access',
-    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'affiliate-program', 'agent-workspace', 'agent_workspace', 'qr-code-yangu', 'sauti-search', 'tra-report', 'profile'
+    'marketplace-orders', 'marketplace-settings', 'seller-wallet', 'seller-phase2c', 'team-chat', 'affiliate-program', 'agent-workspace', 'agent_workspace', 'qr-code-yangu', 'sauti-search', 'tra-report', 'profile'
   ];
   const isAgentRole = currentUser?.role === 'Agent' || (currentUser as any)?.affiliateId != null;
   const pages = isAgentRole
@@ -288,6 +290,19 @@ function SidebarInner({
           </button>
         )}
 
+        {isAllowed('branch-overview') && !isAgentRole && (
+          <button
+            onClick={() => onNavigate('branch-overview')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'branch-overview' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Branch Command') : undefined}
+          >
+            <GitBranch className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Branch Command')}</span>}
+          </button>
+        )}
+
         {isAllowed('stock-items') && (
           <button
             onClick={() => onNavigate('stock-items')}
@@ -313,6 +328,19 @@ function SidebarInner({
           </button>
         )}
 
+        {isAllowed('stocktake') && (
+          <button
+            onClick={() => onNavigate('stocktake')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'stocktake' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Stocktake') : undefined}
+          >
+            <ClipboardCheck className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Stocktake')}</span>}
+          </button>
+        )}
+
 
         {isAllowed('purchase-order') && (
           <button
@@ -327,6 +355,19 @@ function SidebarInner({
           </button>
         )}
 
+        {isAllowed('quotations') && (
+          <button
+            onClick={() => onNavigate('quotations')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'quotations' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Quotations') : undefined}
+          >
+            <FileText className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Quotations / Proforma')}</span>}
+          </button>
+        )}
+
         {isAllowed('sales-order') && (
           <button
             onClick={() => onNavigate('sales-order')}
@@ -337,6 +378,19 @@ function SidebarInner({
           >
             <Receipt className="w-[18px] h-[18px] flex-shrink-0" />
             {!isCollapsed && <span>{t('Sales Order')}</span>}
+          </button>
+        )}
+
+        {isAllowed('sales-returns') && (
+          <button
+            onClick={() => onNavigate('sales-returns')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'sales-returns' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Returns') : undefined}
+          >
+            <RotateCcw className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Returns & Credit Notes')}</span>}
           </button>
         )}
 
@@ -451,6 +505,29 @@ function SidebarInner({
           >
             <Wallet className="w-[18px] h-[18px] flex-shrink-0" />
             {!isCollapsed && <span>{t('Seller Wallet')}</span>}
+          </button>
+        )}
+        {/* Single unified Team Chat sidebar panel (contains Team Chat + Company Admin Support Chat tab) */}
+        {(isAllowed('team-chat') || isAdmin) && (
+          <button
+            data-testid="sidebar-team-chat"
+            onClick={() => onNavigate('team-chat')}
+            className={`w-full relative flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2 justify-between'} rounded-md transition text-left ${
+              currentPage === 'team-chat' || currentPage === 'support-chat' ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-emerald-200 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Team Chat') : undefined}
+          >
+            <span className="flex items-center gap-3">
+              <MessageCircle className="w-[18px] h-[18px] flex-shrink-0" />
+              {!isCollapsed && <span>{t('Team Chat')}</span>}
+            </span>
+            {unreadChatCount > 0 && (
+              <span className={`bg-emerald-500 text-white font-black rounded-full px-1.5 py-0.2 text-[10px] ${
+                isCollapsed ? 'absolute -top-1 -right-1 text-[9px] px-1' : ''
+              }`}>
+                {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
           </button>
         )}
         {isAllowed('seller-phase2c') && (
@@ -1030,5 +1107,6 @@ export default React.memo(SidebarInner, (prev, next) => {
     && prev.language === next.language
     && prev.allowedPages === next.allowedPages
     && prev.unreadOrderNotifs === next.unreadOrderNotifs
-    && prev.unreadSmartNotifs === next.unreadSmartNotifs;
+    && prev.unreadSmartNotifs === next.unreadSmartNotifs
+    && prev.unreadChatCount === next.unreadChatCount;
 });

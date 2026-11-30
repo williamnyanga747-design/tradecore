@@ -58,6 +58,12 @@ export interface Company {
   tinVerified?: boolean; // ROOT admin marked this TIN as verified
   tinVerifiedAt?: string;
   totalSalesAmount?: number; // cumulative total sales for TRA reporting
+  email?: string;
+  // --- Branch & Store Expansion Quota slots ---
+  extraBranchSlots?: number;
+  grandfatheredBranchBase?: number;
+  extraStoreSlotsByBranch?: Record<string, number>;
+  grandfatheredStoreBaseByBranch?: Record<string, number>;
 }
 
 /** EFD / TRA receipt tracking per delivered order. */
@@ -320,19 +326,27 @@ export interface CompanySubscription {
 export interface Branch {
   id: number;
   companyId: number;
+  company_id?: number | string;
   name: string;
+  location?: string;
+  manager?: string;
+  phone?: string;
   isDeleted?: boolean;
+  extraStoreSlots?: number;
+  grandfatheredStoreBase?: number;
 }
 
 export interface Store {
   id: number;
   branchId: number;
+  branch_id?: number | string;
   companyId?: number;
+  company_id?: number | string;
   name: string;
   code?: string;
-  location: string;
+  location?: string;
   address?: string;
-  phone: string;
+  phone?: string;
   managerName?: string;
   isDeleted?: boolean;
   createdAt?: string;
@@ -354,9 +368,11 @@ export interface User {
   email: string;
   phone?: string;
   companyId: number | null;
+  company_id?: number | string | null;
   branchId: number | null;
   storeId: number | null;
   affiliateId?: number;
+  agentId?: number | string | null;
   referralCode?: string;
   assignedBranchIds?: number[];
   branchIds?: number[];
@@ -371,9 +387,17 @@ export interface User {
   locale?: string; // en | sw | fr | es (default 'en')
   isRoot?: boolean; // ROOT_MANDATE God Mode — full platform control
   isDemo?: boolean;
+  isDeleted?: boolean;
   fingerprintEnabled?: boolean;
   fingerprintRegisteredAt?: string;
   fingerprintCredentialId?: string;
+  managerPin?: string;
+  canViewCostPrice?: boolean;
+  canEditStock?: boolean;
+  canOverrideCreditLimit?: boolean;
+  canProcessReturns?: boolean;
+  canApproveDiscounts?: boolean;
+  maxDiscountPercent?: number;
 }
 
 export interface InventoryBatch {
@@ -387,9 +411,19 @@ export interface InventoryBatch {
   expiryDate?: string;
 }
 
+export interface BulkPriceTier {
+  id?: string;
+  minQty: number;
+  wholesalePrice: number;
+  subUnitWholesalePrice?: number;
+  label?: string;
+}
+
 export interface StockItem {
   id: number;
   companyId?: number | null; // Company ownership ID for company-exclusive privacy
+  storeId?: number | string | null; // Primary owning store ID
+  registeredStoreIds?: Array<number | string>; // Stores where this product is explicitly registered
   name: string;
   code: string;
   isDeleted?: boolean;
@@ -413,6 +447,7 @@ export interface StockItem {
   subUnitRetailPrice?: number;
   subUnitWholesalePrice?: number;
   subUnitPartnerPrice?: number;
+  bulkPriceTiers?: BulkPriceTier[];
   companyPrices?: {
     [companyId: number]: {
       purchasePrice: number;
@@ -447,6 +482,289 @@ export interface POItem {
   subUnitName?: string;
 }
 
+export type DebtRepaymentMethod = 'Cash' | 'M-Pesa' | 'Bank' | 'Card' | 'Mobile Money' | 'Cheque';
+
+export interface CashDropEntry {
+  id: string;
+  amount: number;
+  reason?: string;
+  droppedBy: string;
+  droppedAt: string;
+}
+
+export interface OrderPayment {
+  id: string;
+  orderId: number | string;
+  soNumber: string;
+  customerId: number | string;
+  companyId?: number | string | null;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  amount: number;
+  method: DebtRepaymentMethod;
+  reference?: string;
+  receiptNumber?: string;
+  paymentType?: 'initial' | 'split' | 'repayment' | 'settlement';
+  paymentDate: string;
+  receivedBy?: string;
+  receivedById?: number | string | null;
+  createdAt: string;
+  note?: string;
+}
+
+export interface CustomerReceivable {
+  id: string;
+  companyId: number | string;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  customerId: number | string;
+  customerName: string;
+  totalDebt: number;
+  paidAmount: number;
+  remainingBalance: number;
+  dueDate?: string | null;
+  earliestDueDate?: string | null;
+  overdue?: boolean;
+  isOverdue?: boolean;
+  orderCount?: number;
+  status: 'Paid' | 'Partially Paid' | 'Pending' | 'Overdue';
+  lastPaymentAt?: string | null;
+  updatedAt: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  poId: number | string;
+  poNumber: string;
+  supplierId: number | string;
+  companyId?: number | string | null;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  amount: number;
+  method: DebtRepaymentMethod;
+  reference?: string;
+  receiptNumber?: string;
+  paymentDate: string;
+  paymentType?: 'initial' | 'deposit' | 'repayment' | 'settlement';
+  paidBy?: string;
+  paidById?: number | string | null;
+  createdAt: string;
+  note?: string;
+}
+
+export type QuotationStatus = 'Draft' | 'Sent' | 'Accepted' | 'Approved' | 'Converted' | 'Expired' | 'Rejected' | 'Cancelled';
+
+export interface QuotationItem {
+  productId: number;
+  productName: string;
+  productCode?: string;
+  qty: number;
+  unitPrice: number;
+  costPrice?: number;
+  unitType?: 'main' | 'sub';
+  subUnitName?: string;
+  lineTotal: number;
+}
+
+export interface Quotation {
+  id: string;
+  quoteNumber: string;
+  companyId: number | string;
+  branchId?: number | string | null;
+  storeId: number | string;
+  customerId: number | string;
+  customerName?: string;
+  date: string;
+  validUntil: string;
+  priceType: 'Retail' | 'Wholesale' | 'Preferred';
+  items: QuotationItem[];
+  subtotal: number;
+  discount?: number;
+  tax?: number;
+  total: number;
+  status: QuotationStatus;
+  notes?: string;
+  convertedOrderId?: number | string;
+  convertedSoNumber?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  isDeleted?: boolean;
+}
+
+export interface SalesReturnItem {
+  productId: number;
+  productName: string;
+  productCode?: string;
+  qty: number;
+  unitPrice: number;
+  unitCost?: number;
+  unitType?: 'main' | 'sub';
+  condition: 'Resellable' | 'Damaged';
+  lineTotal?: number;
+  totalRefund?: number;
+}
+
+export interface SalesReturn {
+  id: string;
+  creditNoteNumber: string;
+  companyId: number | string;
+  branchId?: number | string | null;
+  storeId: number | string;
+  orderId: number | string;
+  soNumber: string;
+  customerId: number | string;
+  customerName?: string;
+  date: string;
+  items: SalesReturnItem[];
+  totalRefund: number;
+  refundMethod: 'Cash' | 'M-Pesa' | 'Bank' | 'Credit Adjustment' | 'Store Credit';
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Completed';
+  processedBy?: string;
+  approvedBy?: string;
+  createdAt: string;
+}
+
+export interface StocktakeItemCount {
+  productId: number;
+  productName: string;
+  productCode?: string;
+  systemQty: number;
+  physicalQty: number;
+  varianceQty: number;
+  unitCost: number;
+  varianceValue: number;
+  reason: 'Matched' | 'Count Correction' | 'Shrinkage' | 'Damage' | 'Theft' | 'Expiry' | 'Unrecorded Sale' | 'Receiving Error';
+}
+
+export interface StocktakeSession {
+  id: string;
+  sessionNumber: string;
+  referenceNo?: string;
+  companyId: number | string;
+  branchId?: number | string | null;
+  storeId: number | string;
+  storeName?: string;
+  date: string;
+  items: StocktakeItemCount[];
+  totalVarianceValue: number;
+  discrepancyCount: number;
+  status: 'Draft' | 'Submitted' | 'Approved' | 'Rejected';
+  notes?: string;
+  countedBy?: string;
+  countedAt?: string;
+  approvedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CompanyReceiptSetup {
+  companyId: string | number;
+  companyName: string;
+  address: string;
+  phone: string;
+  email: string;
+  tinNumber: string;
+  logo: string | null;
+  footerNote?: string;
+  isConfigured?: boolean;
+  updatedAt?: string;
+}
+
+export type ExpansionType = 'extra_branch' | 'extra_store';
+export type ExpansionPaymentMethod = 'M-Pesa' | 'Bank Transfer' | 'Company Wallet' | 'Platform Escrow';
+export type ExpansionPaymentStatus = 'Pending' | 'Approved' | 'Rejected';
+
+export interface ExpansionPricingConfig {
+  extraBranchPriceTzs: number;
+  extraStorePriceTzs: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface ExpansionPaymentRequest {
+  id: string;
+  receiptNumber?: string;
+  type: ExpansionType;
+  companyId: number | string;
+  companyName: string;
+  branchId?: number | string | null;
+  branchName?: string;
+  amount: number;
+  amountTzs: number;
+  currencyCode: string;
+  exchangeRateUsed?: number;
+  paymentMethod: ExpansionPaymentMethod;
+  transactionId: string;
+  receiptImageUrl?: string;
+  paidByName?: string;
+  paidByUserId?: number | string;
+  requestedById?: number | string;
+  requestedByName?: string;
+  requestedByRole?: string;
+  status: ExpansionPaymentStatus;
+  rejectionReason?: string;
+  oldLimit?: number;
+  newLimit?: number;
+  requestedAt: string;
+  createdAt?: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  resubmittedFromId?: string;
+}
+
+export type PushEventType =
+  | 'new_sales_order'
+  | 'customer_payment'
+  | 'quotation_created'
+  | 'quotation_accepted'
+  | 'quotation_rejected'
+  | 'return_requested'
+  | 'return_approved'
+  | 'return_rejected'
+  | 'stock_low'
+  | 'stock_out'
+  | 'stocktake_approved'
+  | 'new_purchase_order'
+  | 'supplier_payment_due'
+  | 'company_registered'
+  | 'user_added'
+  | 'branch_store_limit'
+  | 'expansion_submitted'
+  | 'expansion_approved'
+  | 'expansion_rejected'
+  | 'system_error'
+  | 'team_chat_message'
+  | 'fiscal_period_locked'
+  | 'expense_budget_exceeded'
+  | 'marketplace_order_status'
+  | 'agent_customer_event';
+
+export interface UserNotificationSettings {
+  userId: number | string;
+  allowPush: boolean;
+  allowSound: boolean;
+  allowEmail: boolean;
+  mutedTypes: PushEventType[];
+  updatedAt?: string;
+}
+
+export interface PushNotificationHistoryEntry {
+  id: string;
+  toUserId: number | string;
+  whySent: string;
+  type: PushEventType;
+  title: string;
+  body: string;
+  relatedId?: string;
+  relatedPage?: string;
+  sentAt: string;
+  readAt?: string | null;
+  clickedAt?: string | null;
+  delivered: boolean;
+}
+
 export interface PurchaseOrder {
   id: number;
   poNumber: string;
@@ -458,6 +776,12 @@ export interface PurchaseOrder {
   items: POItem[];
   total: number;
   paymentTerms?: string; // 'Paid in Full' | 'Credit / On Account' | 'Partial Deposit'
+  amountPaid?: number;
+  balanceDue?: number;
+  paymentStatus?: 'Paid' | 'Partially Paid' | 'Partial' | 'Credit';
+  dueDate?: string;
+  paymentMethod?: DebtRepaymentMethod | string;
+  paymentReference?: string;
   isDeleted?: boolean;
 }
 
@@ -475,7 +799,11 @@ export interface SalesOrder {
   soNumber: string;
   customerId: number;
   storeId: number;
+  store_id?: number | string | null;
+  branchId?: number | string | null;
+  branch_id?: number | string | null;
   companyId?: number | string | null;
+  company_id?: number | string | null;
   date: string;
   priceType: 'Retail' | 'Wholesale' | 'Preferred';
   items: SOItem[];
@@ -483,8 +811,16 @@ export interface SalesOrder {
   profit: number;
   status: 'Completed' | 'Voided';
   paymentMethod?: 'Cash' | 'Bank' | 'Mobile Money' | 'Split';
-  paymentStatus?: 'Paid' | 'Credit' | 'Partial';
+  paymentStatus?: 'Paid' | 'Partially Paid' | 'Partial' | 'Credit';
   paymentSplit?: { cash: number; bank: number; mobile: number };
+  amountPaid?: number;
+  balanceDue?: number;
+  dueDate?: string;
+  paymentReference?: string;
+  returnedAmount?: number;
+  creditNoteNumber?: string;
+  overrideApprovedBy?: string;
+  overrideReason?: string;
   isDeleted?: boolean;
 }
 
@@ -504,6 +840,12 @@ export interface Expense {
   receiptUploadedAt?: string;
   paidFromDrawerFloat?: boolean; // Paid directly out of active POS drawer cash float
   posShiftId?: number | null; // Linked POS Shift ID for drawer cash reconciliation
+  status?: 'Approved' | 'Pending' | 'Rejected';
+  submittedBy?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  isRecurring?: boolean;
+  recurringFrequency?: 'Monthly' | 'Weekly';
 }
 
 export interface Tax {
@@ -520,9 +862,12 @@ export interface Supplier {
   id: number;
   name: string;
   phone: string;
-  email: string;
+  email?: string;
   contact: string;
   storeId?: number | null;
+  companyId?: number | string | null;
+  company_id?: number | string | null;
+  isDeleted?: boolean;
 }
 
 export interface Customer {
@@ -534,6 +879,10 @@ export interface Customer {
   creditLimit: number;
   balance: number;
   storeId?: number | null;
+  branchId?: number | string | null;
+  companyId?: number | string | null;
+  company_id?: number | string | null;
+  isDeleted?: boolean;
 }
 
 export interface AuditTrail {
@@ -663,6 +1012,16 @@ export interface Settings {
   manufacturing?: ManufacturingSettings;
   allowAdminDataRecovery?: boolean;
   companyBackupAccess?: Record<string | number, boolean>; // Super Admin grants per-company backup access
+  // --- Operations, Expansion, Accounting & Push Notification controls ---
+  companyFeatureFlags?: Record<string, string[]>;
+  supervisorPinByCompany?: Record<string, string>;
+  receiptConfigsByCompany?: Record<string, CompanyReceiptSetup>;
+  expansionPricing?: ExpansionPricingConfig;
+  expansionPaymentRequests?: ExpansionPaymentRequest[];
+  globalPushEnabled?: boolean;
+  expenseBudgetsByCompany?: Record<string, Record<string, number>>;
+  lockedFiscalPeriodsByCompany?: Record<string, string[]>;
+  blindShiftCloseEnabled?: boolean;
 }
 
 
@@ -730,6 +1089,9 @@ export interface PosShift {
   notes?: string;
   drawerExpensesTotal?: number; // Total cash expenses disbursed directly from this drawer float
   expenseIds?: number[]; // Array of Expense IDs linked to this register session
+  cashDrops?: CashDropEntry[];
+  verificationStatus?: 'Pending Review' | 'Verified' | 'Flagged';
+  blindClose?: boolean;
 }
 
 export interface StockTransfer {
@@ -780,6 +1142,13 @@ export interface SellerWallet {
   updatedAt: string;
 }
 
+export type WalletSourceCategory =
+  | 'pos_digital'
+  | 'pos_shift_cash'
+  | 'debt_repayment'
+  | 'marketplace_escrow'
+  | 'manual_adjustment';
+
 export interface WalletTransaction {
   id: number;
   walletId: number;
@@ -790,6 +1159,11 @@ export interface WalletTransaction {
   orderId?: number | null;
   status: WalletTxnStatus;
   reference?: string;
+  sourceCategory?: WalletSourceCategory;
+  idempotencyKey?: string;
+  shiftId?: number | string | null;
+  orderPaymentId?: string | null;
+  storeId?: number | string | null;
   createdAt: string;
 }
 
@@ -906,14 +1280,20 @@ export interface SearchSynonym {
   synonyms: string[]; // e.g. ["shoes","kiatu","sneakers"]
 }
 
-/** Browser Web Push subscription persisted for a company/user (Phase 1 = store only). */
+/** Browser Web Push subscription persisted for a company/user/device. */
 export interface PushSubscriptionRec {
-  id: number;
-  companyId?: number | null;
-  userId?: number | null;
+  id: number | string;
+  companyId?: number | string | null;
+  userId?: number | string | null;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  role?: string;
+  deviceId?: string;
+  userAgent?: string;
   endpoint: string;
-  p256dh: string;
-  auth: string;
+  keys?: { p256dh: string; auth: string };
+  p256dh?: string;
+  auth?: string;
   createdAt: string;
 }
 
@@ -1453,13 +1833,24 @@ export interface FlashSale {
 }
 
 export interface AppNotification {
-  id: number;
-  audiencePhone?: string; // target customer phone (undefined = broadcast)
-  companyId?: number | null; // target company (seller notifications)
-  type: 'flash_sale' | 'order_update' | 'new_message' | 'dispute' | 'general' | 'offer_update' | 'deal_update' | 'installment_update' | 'review';
+  id: number | string;
+  toUserId?: number | string;
+  audiencePhone?: string; // target customer phone (undefined = scoped)
+  companyId?: number | string | null; // target company (seller notifications)
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  agentId?: number | string | null;
+  companyName?: string;
+  branchName?: string;
+  storeName?: string;
+  relatedId?: string;
+  relatedPage?: string;
+  type: 'flash_sale' | 'order_update' | 'new_message' | 'dispute' | 'general' | 'offer_update' | 'deal_update' | 'installment_update' | 'review' | PushEventType;
   title: string;
   message: string;
   data?: {
+    notificationId?: string | number;
+    relatedPage?: string;
     productId?: number;
     orderId?: number;
     conversationId?: number;
@@ -1793,5 +2184,125 @@ export interface ProductionAuditLog {
   timestamp: string; // ISO format
   metadata?: Record<string, any>;
 }
+
+// ============================================================================
+// CASH-BASIS SALES PERFORMANCE & SAVED COMPARISONS
+// ============================================================================
+
+export type ComparisonMode =
+  | 'today_vs_yesterday'
+  | 'week_vs_last_week'
+  | 'month_vs_last_month'
+  | 'custom'
+  | 'branch_vs_branch'
+  | 'store_vs_store';
+
+export interface SavedSalesComparison {
+  id: string;
+  name: string;
+  userId: number | string;
+  companyId: number | string;
+  mode: ComparisonMode;
+  primaryStart?: string;
+  primaryEnd?: string;
+  compareStart?: string;
+  compareEnd?: string;
+  leftUnitId?: string | number | null;
+  rightUnitId?: string | number | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+// ============================================================================
+// UNIFIED TEAM CHAT & COMPANY-SCOPED SUPPORT CHAT
+// ============================================================================
+
+export type TeamChatThreadType = 'direct' | 'branch_group' | 'store_group' | 'company_group' | 'custom_group';
+
+export interface TeamChatThread {
+  id: string;
+  companyId: number | string;
+  type: TeamChatThreadType;
+  name: string;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  memberUserIds: Array<number | string>;
+  adminUserIds: Array<number | string>;
+  createdByUserId: number | string;
+  lastMessagePreview?: string;
+  lastMessageAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TeamChatAttachment {
+  id: string;
+  kind: 'image' | 'pdf' | 'product' | 'order';
+  name: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  dataUrl?: string;
+  productId?: number | string;
+  productCode?: string;
+  productPrice?: number;
+  orderId?: number | string;
+  orderNumber?: string;
+  orderTotal?: number;
+  orderCustomerName?: string;
+}
+
+export interface TeamChatMessage {
+  id: string;
+  threadId: string;
+  companyId: number | string;
+  branchId?: number | string | null;
+  storeId?: number | string | null;
+  senderUserId: number | string;
+  senderName: string;
+  senderRole: string;
+  body: string;
+  attachments?: TeamChatAttachment[];
+  replyToMessageId?: string | null;
+  replyToSenderName?: string | null;
+  replyToPreview?: string | null;
+  forwardedFromMessageId?: string | null;
+  editedAt?: string | null;
+  isDeleted?: boolean;
+  deletedAt?: string | null;
+  deletedByUserId?: number | string | null;
+  deliveredTo?: Record<string, string>; // userId -> ISO timestamp
+  readBy?: Record<string, string>; // userId -> ISO timestamp
+  createdAt: string;
+}
+
+export interface SupportChatThread {
+  id: string; // canonical `support_co_${companyId}`
+  companyId: number | string;
+  companyName: string;
+  companyAdminUserId?: number | string | null;
+  companyAdminName: string;
+  lastMessagePreview?: string;
+  lastMessageAt?: string;
+  unreadForCompanyAdmin: number;
+  unreadForSuperAdmin: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SupportChatMessage {
+  id: string;
+  threadId: string;
+  companyId: number | string;
+  senderUserId: number | string;
+  senderName: string;
+  senderRole: 'Admin' | 'Super Admin' | string;
+  body: string;
+  orderRef?: string | null;
+  attachments?: TeamChatAttachment[];
+  readByAdminAt?: string | null;
+  readBySuperAdminAt?: string | null;
+  createdAt: string;
+}
+
 
 

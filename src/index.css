@@ -206,6 +206,30 @@
 .waving-bars-chart .recharts-bar-rectangle:nth-child(10n + 9) { animation-delay: 2.24s; }
 .waving-bars-chart .recharts-bar-rectangle:nth-child(10n + 10) { animation-delay: 2.52s; }
 
+@keyframes fadeInSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-slide-up {
+  animation: fadeInSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fadeIn 200ms ease-out forwards;
+}
+
 
 @media print {
   /* Force system color and background rendering (high-contrast / beautiful images and badges) */

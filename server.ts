@@ -1,9 +1,34 @@
 import express from "express";
+import http from "http";
 import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import { WebSocketServer, WebSocket } from "ws";
 import { analyzeQuestion, synthesizeIntelligentResponse, generateReasoningAndQuestions } from "./src/utils/aiQuestionComprehension.ts";
+import * as webpush from "web-push";
+import {
+  evaluateTargetRecipients,
+  sanitizePushBody,
+  BroadcastRejectedError,
+  PUSH_EVENT_META,
+} from "./src/utils/pushTargeting.ts";
+import {
+  validateBranchCreationQuota,
+  validateStoreCreationQuota,
+  calculateExpansionPrice,
+  applyApprovedExpansionToEntities,
+  DEFAULT_EXTRA_BRANCH_PRICE_TZS,
+  DEFAULT_EXTRA_STORE_PRICE_TZS,
+} from "./src/utils/quotaHelper.ts";
+import {
+  canAccessSupportChat,
+  getOrCreateCanonicalSupportThread,
+  validateGroupCreationMembers,
+  canDeleteTeamMessage,
+  canEditTeamMessage,
+  validateChatAttachment,
+} from "./src/utils/teamChatHelper.ts";
 
 dotenv.config();
 
@@ -82,6 +107,8 @@ setInterval(() => {
 }, 300000);
 
 app.use((req, res, next) => {
+  // Only rate-limit API traffic; never block Vite dev modules, static assets, or HTML navigation
+  if (!req.path.startsWith('/api')) return next();
   // Extract client IP (respecting proxy headers)
   const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
   const now = Date.now();
@@ -248,6 +275,144 @@ let inMemoryUsers: any[] = [
 
 let inMemoryGameInvitations: any[] = [];
 let inMemoryGameRooms: Record<string, any> = {};
+let inMemoryPushSubscriptions: any[] = [];
+let inMemoryUserNotificationSettings: Record<string, any> = {};
+let inMemoryPushHistory: any[] = [];
+let inMemoryOfflinePushQueue: Record<string, any[]> = {};
+let inMemoryExpansionPaymentRequests: any[] = [];
+let inMemorySavedSalesComparisons: any[] = [];
+let inMemoryTeamChatThreads: any[] = [];
+let inMemoryTeamChatMessages: any[] = [];
+let inMemorySupportChatThreads: any[] = [];
+let inMemorySupportChatMessages: any[] = [];
+const inMemoryActivePresenceByUser: Record<string, number> = {};
+
+interface ChatWsClient {
+  ws: WebSocket;
+  userId: string;
+  companyId: string;
+  role: string;
+  branchId: string;
+  storeId: string;
+  activeTab: 'team' | 'support';
+  activeThreadId: string;
+  lastHeartbeatAt: number;
+}
+const chatWsClients = new Set<ChatWsClient>();
+
+function getAllKnownUsers(): any[] {
+  const map = new Map<string, any>();
+  for (const u of [...inMemoryUsers, ...(Array.isArray(inMemoryPhpState?.users) ? inMemoryPhpState.users : [])]) {
+    if (u && u.id != null) map.set(String(u.id), u);
+  }
+  return Array.from(map.values());
+}
+
+function resolveRequestOperator(req: express.Request): any | null {
+  const opId = String(
+    req.headers['x-operator-id'] ||
+    req.body?.operatorUserId ||
+    req.body?.userId ||
+    req.query?.operatorUserId ||
+    req.query?.userId ||
+    ''
+  ).trim();
+  const opUsername = String(
+    req.headers['x-operator'] ||
+    req.body?.operatorUsername ||
+    req.query?.operatorUsername ||
+    ''
+  ).trim().toLowerCase();
+  const allUsers = getAllKnownUsers();
+  if (opId) {
+    const byId = allUsers.find(u => String(u.id) === opId);
+    if (byId) return byId;
+  }
+  if (opUsername) {
+    const byName = allUsers.find(u => String(u.username || '').trim().toLowerCase() === opUsername);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+function getOnlineUserIdsForCompany(companyId: string): string[] {
+  const nowMs = Date.now();
+  const onlineSet = new Set<string>();
+  const cid = String(companyId || '').trim();
+  const allUsers = getAllKnownUsers();
+  const companyUserIds = new Set(
+    allUsers
+      .filter(u => cid && String(u.companyId ?? u.company_id ?? '') === cid)
+      .map(u => String(u.id))
+  );
+  for (const client of chatWsClients) {
+    if (client.ws.readyState === WebSocket.OPEN && client.companyId === cid && client.userId) {
+      onlineSet.add(client.userId);
+    }
+  }
+  for (const [uid, ts] of Object.entries(inMemoryActivePresenceByUser)) {
+    if (nowMs - ts < 90000 && companyUserIds.has(uid)) {
+      onlineSet.add(uid);
+    }
+  }
+  return Array.from(onlineSet);
+}
+
+function broadcastChatWs(predicate: (client: ChatWsClient) => boolean, payload: any) {
+  const raw = JSON.stringify(payload);
+  for (const client of chatWsClients) {
+    if (client.ws.readyState === WebSocket.OPEN && predicate(client)) {
+      try {
+        client.ws.send(raw);
+      } catch {}
+    }
+  }
+}
+
+function appendChatAuditLog(operator: any, actionName: string, details: string, extra?: Record<string, any>) {
+  if (!inMemoryPhpState) inMemoryPhpState = {};
+  if (!Array.isArray(inMemoryPhpState.auditTrails)) inMemoryPhpState.auditTrails = [];
+  if (!Array.isArray(inMemoryPhpState.auditLogs)) inMemoryPhpState.auditLogs = [];
+  const entry = {
+    id: `audit_chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+    userId: operator?.id ?? '',
+    username: operator?.username || operator?.name || 'System',
+    role: operator?.role || 'Staff',
+    companyId: operator?.companyId ?? operator?.company_id ?? null,
+    action: actionName,
+    details,
+    ...(extra || {}),
+  };
+  inMemoryPhpState.auditTrails.unshift(entry);
+  inMemoryPhpState.auditLogs.unshift(entry);
+  if (inMemoryPhpState.auditTrails.length > 2000) inMemoryPhpState.auditTrails = inMemoryPhpState.auditTrails.slice(0, 2000);
+  if (inMemoryPhpState.auditLogs.length > 2000) inMemoryPhpState.auditLogs = inMemoryPhpState.auditLogs.slice(0, 2000);
+}
+
+const VAPID_FILE = path.join(process.cwd(), 'data', 'tradecore_vapid.json');
+let vapidPublicKey = process.env.VAPID_PUBLIC_KEY || '';
+let vapidPrivateKey = process.env.VAPID_PRIVATE_KEY || '';
+try {
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    if (fs.existsSync(VAPID_FILE)) {
+      const savedVapid = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf-8'));
+      vapidPublicKey = savedVapid.publicKey || '';
+      vapidPrivateKey = savedVapid.privateKey || '';
+    }
+  }
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    const keys = webpush.generateVAPIDKeys();
+    vapidPublicKey = keys.publicKey;
+    vapidPrivateKey = keys.privateKey;
+    const vDir = path.dirname(VAPID_FILE);
+    if (!fs.existsSync(vDir)) fs.mkdirSync(vDir, { recursive: true });
+    fs.writeFileSync(VAPID_FILE, JSON.stringify({ publicKey: vapidPublicKey, privateKey: vapidPrivateKey }, null, 2));
+  }
+  webpush.setVapidDetails('mailto:notifications@tradecore.app', vapidPublicKey, vapidPrivateKey);
+} catch (e) {
+  console.warn('[server.ts] VAPID setup warning:', e);
+}
 
 const DB_FILE = path.join(process.cwd(), 'data', 'tradecore_server_state.json');
 
@@ -266,6 +431,32 @@ function loadStateFromDisk() {
       if (Array.isArray(parsed.inMemoryUsers) && parsed.inMemoryUsers.length) inMemoryUsers = parsed.inMemoryUsers;
       if (Array.isArray(parsed.inMemorySponsors) && parsed.inMemorySponsors.length) inMemorySponsors = parsed.inMemorySponsors;
       if (Array.isArray(parsed.inMemoryGameInvitations)) inMemoryGameInvitations = parsed.inMemoryGameInvitations;
+      if (Array.isArray(parsed.inMemoryPushSubscriptions)) inMemoryPushSubscriptions = parsed.inMemoryPushSubscriptions;
+      if (parsed.inMemoryUserNotificationSettings && typeof parsed.inMemoryUserNotificationSettings === 'object') {
+        inMemoryUserNotificationSettings = parsed.inMemoryUserNotificationSettings;
+      }
+      if (Array.isArray(parsed.inMemoryPushHistory)) inMemoryPushHistory = parsed.inMemoryPushHistory;
+      if (parsed.inMemoryOfflinePushQueue && typeof parsed.inMemoryOfflinePushQueue === 'object') {
+        inMemoryOfflinePushQueue = parsed.inMemoryOfflinePushQueue;
+      }
+      if (Array.isArray(parsed.inMemoryExpansionPaymentRequests)) {
+        inMemoryExpansionPaymentRequests = parsed.inMemoryExpansionPaymentRequests;
+      }
+      if (Array.isArray(parsed.inMemorySavedSalesComparisons)) {
+        inMemorySavedSalesComparisons = parsed.inMemorySavedSalesComparisons;
+      }
+      if (Array.isArray(parsed.inMemoryTeamChatThreads)) {
+        inMemoryTeamChatThreads = parsed.inMemoryTeamChatThreads;
+      }
+      if (Array.isArray(parsed.inMemoryTeamChatMessages)) {
+        inMemoryTeamChatMessages = parsed.inMemoryTeamChatMessages;
+      }
+      if (Array.isArray(parsed.inMemorySupportChatThreads)) {
+        inMemorySupportChatThreads = parsed.inMemorySupportChatThreads;
+      }
+      if (Array.isArray(parsed.inMemorySupportChatMessages)) {
+        inMemorySupportChatMessages = parsed.inMemorySupportChatMessages;
+      }
       if (parsed.inMemoryStateVersion) inMemoryStateVersion = Number(parsed.inMemoryStateVersion) || inMemoryStateVersion;
       console.log('[server.ts] Loaded persisted state from disk successfully.');
     }
@@ -345,6 +536,38 @@ function loadStateFromDisk() {
   if (!Array.isArray(inMemoryPhpState.expenses)) {
     inMemoryPhpState.expenses = [];
   }
+  if (!Array.isArray(inMemoryPhpState.expansionPaymentRequests)) {
+    inMemoryPhpState.expansionPaymentRequests = inMemoryExpansionPaymentRequests;
+  } else if (inMemoryExpansionPaymentRequests.length === 0 && inMemoryPhpState.expansionPaymentRequests.length > 0) {
+    inMemoryExpansionPaymentRequests = inMemoryPhpState.expansionPaymentRequests;
+  }
+  if (!Array.isArray(inMemoryPhpState.quotations)) inMemoryPhpState.quotations = [];
+  if (!Array.isArray(inMemoryPhpState.salesReturns)) inMemoryPhpState.salesReturns = [];
+  if (!Array.isArray(inMemoryPhpState.stocktakes)) inMemoryPhpState.stocktakes = [];
+  if (!Array.isArray(inMemoryPhpState.orderPayments)) inMemoryPhpState.orderPayments = [];
+  if (!Array.isArray(inMemoryPhpState.customerReceivables)) inMemoryPhpState.customerReceivables = [];
+  if (!Array.isArray(inMemoryPhpState.supplierPayments)) inMemoryPhpState.supplierPayments = [];
+  if (!Array.isArray(inMemoryPhpState.manufacturingProducts)) inMemoryPhpState.manufacturingProducts = [];
+  if (Array.isArray(inMemoryPhpState.savedSalesComparisons) && inMemorySavedSalesComparisons.length === 0) {
+    inMemorySavedSalesComparisons = inMemoryPhpState.savedSalesComparisons;
+  }
+  inMemoryPhpState.savedSalesComparisons = inMemorySavedSalesComparisons;
+  if (Array.isArray(inMemoryPhpState.teamChatThreads) && inMemoryTeamChatThreads.length === 0) {
+    inMemoryTeamChatThreads = inMemoryPhpState.teamChatThreads;
+  }
+  inMemoryPhpState.teamChatThreads = inMemoryTeamChatThreads;
+  if (Array.isArray(inMemoryPhpState.teamChatMessages) && inMemoryTeamChatMessages.length === 0) {
+    inMemoryTeamChatMessages = inMemoryPhpState.teamChatMessages;
+  }
+  inMemoryPhpState.teamChatMessages = inMemoryTeamChatMessages;
+  if (Array.isArray(inMemoryPhpState.supportChatThreads) && inMemorySupportChatThreads.length === 0) {
+    inMemorySupportChatThreads = inMemoryPhpState.supportChatThreads;
+  }
+  inMemoryPhpState.supportChatThreads = inMemorySupportChatThreads;
+  if (Array.isArray(inMemoryPhpState.supportChatMessages) && inMemorySupportChatMessages.length === 0) {
+    inMemorySupportChatMessages = inMemoryPhpState.supportChatMessages;
+  }
+  inMemoryPhpState.supportChatMessages = inMemorySupportChatMessages;
 }
 
 function saveStateToDisk() {
@@ -363,6 +586,16 @@ function saveStateToDisk() {
       inMemoryUsers,
       inMemorySponsors,
       inMemoryGameInvitations,
+      inMemoryPushSubscriptions,
+      inMemoryUserNotificationSettings,
+      inMemoryPushHistory: inMemoryPushHistory.slice(0, 1500),
+      inMemoryOfflinePushQueue,
+      inMemoryExpansionPaymentRequests,
+      inMemorySavedSalesComparisons,
+      inMemoryTeamChatThreads,
+      inMemoryTeamChatMessages: inMemoryTeamChatMessages.slice(-4000),
+      inMemorySupportChatThreads,
+      inMemorySupportChatMessages: inMemorySupportChatMessages.slice(-4000),
       inMemoryStateVersion,
       savedAt: new Date().toISOString()
     };
@@ -370,6 +603,144 @@ function saveStateToDisk() {
   } catch (e) {
     console.warn('[server.ts] Error saving state to disk:', e);
   }
+}
+
+async function dispatchPushInternal(event: any) {
+  const globalDisabled = inMemoryPhpState?.settings?.globalPushEnabled === false;
+  if (globalDisabled && event?.type !== 'system_error') {
+    return {
+      success: true,
+      sentCount: 0,
+      queuedOfflineCount: 0,
+      notifications: [],
+      suppressedByGlobalSetting: true,
+    };
+  }
+
+  const recipients = evaluateTargetRecipients({
+    event,
+    users: inMemoryUsers,
+    branches: inMemoryBranches,
+    stores: inMemoryStores,
+    preferencesByUserId: inMemoryUserNotificationSettings,
+  });
+
+  const safeBody = sanitizePushBody(String(event?.body || ''));
+  const eventType = String(event?.type || 'new_sales_order') as keyof typeof PUSH_EVENT_META;
+  const meta = PUSH_EVENT_META[eventType];
+  const relatedPage = String(event?.relatedPage || meta?.defaultPage || 'dashboard');
+  const relatedId = event?.relatedId != null ? String(event.relatedId) : undefined;
+  const nowIso = new Date().toISOString();
+  const nowTs = Date.now();
+
+  const generatedNotifications: any[] = [];
+  let sentCount = 0;
+  let queuedOfflineCount = 0;
+
+  for (const r of recipients) {
+    const uid = String(r.user.id);
+    const notifId = `notif_${nowTs}_${Math.random().toString(36).slice(2, 8)}`;
+    const lastActive = inMemoryActivePresenceByUser[uid] || 0;
+    const isOnline = nowTs - lastActive < 120000;
+
+    const notifObj = {
+      id: notifId,
+      toUserId: r.user.id,
+      whySent: r.whySent,
+      type: eventType,
+      title: String(event?.title || meta?.label || 'TradeCore Alert'),
+      message: safeBody,
+      body: safeBody,
+      relatedId,
+      relatedPage,
+      companyId: event?.companyId ?? null,
+      companyName: event?.companyName || '',
+      branchName: event?.branchName || '',
+      storeName: event?.storeName || '',
+      allowPush: r.allowPush,
+      allowSound: r.allowSound,
+      allowEmail: r.allowEmail,
+      createdAt: nowIso,
+      read: false,
+      iconKey: meta?.iconKey || 'bell',
+    };
+
+    const historyEntry = {
+      id: notifId,
+      toUserId: r.user.id,
+      whySent: r.whySent,
+      type: eventType,
+      title: notifObj.title,
+      body: safeBody,
+      relatedId,
+      relatedPage,
+      sentAt: nowIso,
+      readAt: null,
+      clickedAt: null,
+      delivered: isOnline,
+    };
+    inMemoryPushHistory.unshift(historyEntry);
+
+    if (r.allowPush) {
+      const userSubs = inMemoryPushSubscriptions.filter((s: any) => {
+        if (!s || String(s.userId) !== uid) return false;
+        if (event?.companyId != null && s.companyId != null && String(s.companyId) !== String(event.companyId) && r.role !== 'Super Admin') {
+          return false;
+        }
+        return true;
+      });
+
+      for (const sub of userSubs) {
+        if (sub.endpoint && String(sub.endpoint).startsWith('https://') && sub.keys?.p256dh && sub.keys?.auth && vapidPublicKey && vapidPrivateKey) {
+          try {
+            const url = `/?notif_page=${encodeURIComponent(relatedPage)}${relatedId ? `&notif_related_id=${encodeURIComponent(relatedId)}` : ''}&notif_id=${encodeURIComponent(notifId)}`;
+            await webpush.sendNotification(
+              { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } },
+              JSON.stringify({
+                title: notifObj.title,
+                body: safeBody,
+                url,
+                data: { notifId, relatedPage, relatedId, type: eventType, url },
+              })
+            );
+            historyEntry.delivered = true;
+          } catch (pushErr: any) {
+            if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
+              inMemoryPushSubscriptions = inMemoryPushSubscriptions.filter((x: any) => x.endpoint !== sub.endpoint);
+            }
+          }
+        }
+      }
+    }
+
+    if (!isOnline) {
+      if (!Array.isArray(inMemoryOfflinePushQueue[uid])) {
+        inMemoryOfflinePushQueue[uid] = [];
+      }
+      inMemoryOfflinePushQueue[uid].unshift(notifObj);
+      if (inMemoryOfflinePushQueue[uid].length > 100) {
+        inMemoryOfflinePushQueue[uid] = inMemoryOfflinePushQueue[uid].slice(0, 100);
+      }
+      queuedOfflineCount++;
+    } else {
+      sentCount++;
+    }
+
+    generatedNotifications.push(notifObj);
+  }
+
+  if (inMemoryPushHistory.length > 2000) {
+    inMemoryPushHistory = inMemoryPushHistory.slice(0, 2000);
+  }
+  saveStateToDisk();
+
+  return {
+    success: true,
+    sentCount,
+    queuedOfflineCount,
+    recipientCount: generatedNotifications.length,
+    notifications: generatedNotifications,
+  };
 }
 
 // Initial load on server boot
@@ -453,7 +824,7 @@ const handleCopilotStream = (req: express.Request, res: express.Response) => {
   });
 };
 
-const handlePhpApi = (req: express.Request, res: express.Response) => {
+const handlePhpApi = async (req: express.Request, res: express.Response) => {
   const action = req.query.action || req.body?.action;
   const now = Math.floor(Date.now() / 1000);
 
@@ -1075,6 +1446,31 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
 
   if (action === 'v2_upsert_branch') {
     const raw = req.body?.entity || req.body?.branch || req.body || {};
+    const hasExisting = raw.id != null && inMemoryBranches.some(b => String(b.id) === String(raw.id) && !b.isDeleted);
+    const cid = raw.companyId ?? raw.company_id ?? '';
+    const company = inMemoryCompanies.find(c => String(c.id) === String(cid) || String(c.company_id) === String(cid)) || null;
+    if (!hasExisting && cid && !req.body?.overrideQuota) {
+      const check = validateBranchCreationQuota({
+        isNewBranch: true,
+        company,
+        companyId: cid,
+        branches: inMemoryBranches,
+        expansionRequests: inMemoryExpansionPaymentRequests,
+        settings: inMemoryPhpState?.settings,
+        currencies: inMemoryPhpState?.settings?.currencies,
+      });
+      if (!check.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'BRANCH_QUOTA_REACHED',
+          error: check.reason,
+          quota: check.quota,
+          quote: check.quote,
+          server_ts: now,
+        });
+      }
+    }
+
     const id = raw.id || `br_${Date.now()}`;
     const idx = inMemoryBranches.findIndex(b => String(b.id) === String(id));
     const updated = { ...raw, id, updated_at: now };
@@ -1117,6 +1513,33 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
 
   if (action === 'v2_upsert_store') {
     const raw = req.body?.entity || req.body?.store || req.body || {};
+    const hasExisting = raw.id != null && inMemoryStores.some(s => String(s.id) === String(raw.id) && !s.isDeleted);
+    const bid = raw.branchId ?? raw.branch_id ?? '';
+    const branch = inMemoryBranches.find(b => String(b.id) === String(bid)) || null;
+    const cid = raw.companyId ?? raw.company_id ?? branch?.companyId ?? branch?.company_id ?? '';
+    const company = inMemoryCompanies.find(c => String(c.id) === String(cid) || String(c.company_id) === String(cid)) || null;
+    if (!hasExisting && branch && !req.body?.overrideQuota) {
+      const check = validateStoreCreationQuota({
+        isNewStore: true,
+        branch,
+        company,
+        stores: inMemoryStores,
+        expansionRequests: inMemoryExpansionPaymentRequests,
+        settings: inMemoryPhpState?.settings,
+        currencies: inMemoryPhpState?.settings?.currencies,
+      });
+      if (!check.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'STORE_QUOTA_REACHED',
+          error: check.reason,
+          quota: check.quota,
+          quote: check.quote,
+          server_ts: now,
+        });
+      }
+    }
+
     const id = raw.id || `st_${Date.now()}`;
     const idx = inMemoryStores.findIndex(s => String(s.id) === String(id));
     const updated = { ...raw, id, updated_at: now };
@@ -1906,6 +2329,849 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
     return res.json({ success: true, id: String(id), server_ts: now });
   }
 
+  // --- BRANCH & STORE EXPANSION BILLING ACTIONS ---
+  if (action === 'v2_submit_expansion_payment') {
+    const {
+      type,
+      companyId,
+      branchId,
+      paymentMethod,
+      transactionId,
+      receiptImageUrl,
+      paidByName,
+      resubmittedFromId,
+    } = req.body || {};
+    if (!companyId || !type || !transactionId) {
+      return res.status(400).json({ success: false, error: 'Missing required expansion payment details', server_ts: now });
+    }
+    const company = inMemoryCompanies.find(c => String(c.id) === String(companyId) || String(c.company_id) === String(companyId)) || null;
+    const branch = branchId != null ? (inMemoryBranches.find(b => String(b.id) === String(branchId)) || null) : null;
+    const quote = calculateExpansionPrice({
+      type,
+      company,
+      settings: inMemoryPhpState?.settings,
+      currencies: inMemoryPhpState?.settings?.currencies,
+    });
+    const opId = req.headers['x-operator-id'] as string | undefined;
+    const opName = String(paidByName || req.headers['x-operator'] || 'Company Admin');
+    const createdIso = new Date().toISOString();
+    const request = {
+      id: `exp_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      receiptNumber: `EXP-${new Date().getFullYear()}-${String(inMemoryExpansionPaymentRequests.length + 101)}`,
+      type,
+      companyId,
+      companyName: company?.name || `Company #${companyId}`,
+      branchId: branchId ?? null,
+      branchName: branch?.name || undefined,
+      amount: quote.amount,
+      amountTzs: quote.amountTzs,
+      currencyCode: quote.currencyCode,
+      exchangeRateUsed: quote.exchangeRateUsed,
+      paymentMethod: paymentMethod || 'M-Pesa',
+      transactionId: String(transactionId).trim(),
+      receiptImageUrl: receiptImageUrl || undefined,
+      paidByName: opName,
+      paidByUserId: opId,
+      requestedById: opId,
+      requestedByName: opName,
+      status: 'Pending',
+      requestedAt: createdIso,
+      createdAt: createdIso,
+      resubmittedFromId: resubmittedFromId || undefined,
+    };
+    inMemoryExpansionPaymentRequests.unshift(request);
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.expansionPaymentRequests = inMemoryExpansionPaymentRequests;
+    saveStateToDisk();
+
+    try {
+      await dispatchPushInternal({
+        type: 'expansion_submitted',
+        title: `Expansion Payment Submitted`,
+        body: `${request.companyName} paid ${quote.formatted} (${request.type === 'extra_branch' ? 'Extra Branch' : `Extra Store in ${request.branchName || 'Branch'}`}) — Ref ${request.transactionId}`,
+        companyId,
+        companyName: request.companyName,
+        branchId: branchId ?? null,
+        branchName: request.branchName,
+        actorUserId: opId,
+        relatedId: request.id,
+        relatedPage: 'subscriptions',
+      });
+    } catch {}
+
+    return res.json({
+      success: true,
+      request,
+      expansionPaymentRequests: inMemoryExpansionPaymentRequests,
+      server_ts: now,
+    });
+  }
+
+  if (action === 'v2_decide_expansion_payment') {
+    const { requestId, decision, rejectionReason } = req.body || {};
+    const idx = inMemoryExpansionPaymentRequests.findIndex(r => String(r.id) === String(requestId));
+    if (idx < 0) {
+      return res.status(404).json({ success: false, error: 'Expansion payment request not found', server_ts: now });
+    }
+    const existing = inMemoryExpansionPaymentRequests[idx];
+    const decidedBy = String(req.headers['x-operator'] || 'Super Admin');
+    const decidedAt = new Date().toISOString();
+    let updatedReq = {
+      ...existing,
+      status: decision,
+      decidedAt,
+      decidedBy,
+      ...(decision === 'Rejected' && rejectionReason ? { rejectionReason } : {}),
+    };
+
+    if (decision === 'Approved' && existing.status !== 'Approved') {
+      const applied = applyApprovedExpansionToEntities({
+        request: updatedReq,
+        companies: inMemoryCompanies,
+        branches: inMemoryBranches,
+        stores: inMemoryStores,
+      });
+      inMemoryCompanies = applied.companies;
+      inMemoryBranches = applied.branches;
+      updatedReq = { ...updatedReq, oldLimit: applied.oldLimit, newLimit: applied.newLimit };
+      if (!inMemoryPhpState) inMemoryPhpState = {};
+      inMemoryPhpState.companies = inMemoryCompanies;
+      inMemoryPhpState.branches = inMemoryBranches;
+    }
+
+    inMemoryExpansionPaymentRequests[idx] = updatedReq;
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.expansionPaymentRequests = inMemoryExpansionPaymentRequests;
+    saveStateToDisk();
+
+    try {
+      await dispatchPushInternal({
+        type: decision === 'Approved' ? 'expansion_approved' : 'expansion_rejected',
+        title: decision === 'Approved' ? 'Expansion Slot Unlocked' : 'Expansion Payment Rejected',
+        body:
+          decision === 'Approved'
+            ? `${updatedReq.type === 'extra_branch' ? 'Extra Branch' : `Extra Store (${updatedReq.branchName || 'Branch'})`} unlocked for ${updatedReq.companyName}.`
+            : `Payment ${updatedReq.transactionId} rejected: ${rejectionReason || 'Verification failed'}`,
+        companyId: updatedReq.companyId,
+        companyName: updatedReq.companyName,
+        branchId: updatedReq.branchId ?? null,
+        branchName: updatedReq.branchName,
+        actorUserId: req.headers['x-operator-id'] as string | undefined,
+        relatedId: updatedReq.id,
+        relatedPage: updatedReq.type === 'extra_branch' ? 'branches' : 'stores',
+      });
+    } catch {}
+
+    return res.json({
+      success: true,
+      request: updatedReq,
+      expansionPaymentRequests: inMemoryExpansionPaymentRequests,
+      companies: inMemoryCompanies,
+      branches: inMemoryBranches,
+      server_ts: now,
+    });
+  }
+
+  if (action === 'v2_update_expansion_pricing') {
+    const extraBranchPriceTzs = Number(req.body?.extraBranchPriceTzs ?? DEFAULT_EXTRA_BRANCH_PRICE_TZS);
+    const extraStorePriceTzs = Number(req.body?.extraStorePriceTzs ?? DEFAULT_EXTRA_STORE_PRICE_TZS);
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    if (!inMemoryPhpState.settings) inMemoryPhpState.settings = {};
+    const expansionPricing = {
+      extraBranchPriceTzs: Number.isFinite(extraBranchPriceTzs) ? extraBranchPriceTzs : DEFAULT_EXTRA_BRANCH_PRICE_TZS,
+      extraStorePriceTzs: Number.isFinite(extraStorePriceTzs) ? extraStorePriceTzs : DEFAULT_EXTRA_STORE_PRICE_TZS,
+      updatedAt: new Date().toISOString(),
+      updatedBy: String(req.headers['x-operator'] || 'root_mandate'),
+    };
+    inMemoryPhpState.settings.expansionPricing = expansionPricing;
+    if (typeof req.body?.globalPushEnabled === 'boolean') {
+      inMemoryPhpState.settings.globalPushEnabled = req.body.globalPushEnabled;
+    }
+    saveStateToDisk();
+    return res.json({
+      success: true,
+      expansionPricing,
+      globalPushEnabled: inMemoryPhpState.settings.globalPushEnabled !== false,
+      server_ts: now,
+    });
+  }
+
+  if (action === 'v2_override_quota') {
+    const { companyId, type, branchId, extraSlots = 1 } = req.body || {};
+    const addCount = Math.max(1, Number(extraSlots) || 1);
+    if (type === 'extra_branch') {
+      inMemoryCompanies = inMemoryCompanies.map(c =>
+        String(c.id) === String(companyId)
+          ? { ...c, extraBranchSlots: Number(c.extraBranchSlots || 0) + addCount }
+          : c
+      );
+    } else if (type === 'extra_store' && branchId != null) {
+      const bidStr = String(branchId);
+      inMemoryBranches = inMemoryBranches.map(b =>
+        String(b.id) === bidStr
+          ? { ...b, extraStoreSlots: Number(b.extraStoreSlots || 0) + addCount }
+          : b
+      );
+      inMemoryCompanies = inMemoryCompanies.map(c =>
+        String(c.id) === String(companyId)
+          ? {
+              ...c,
+              extraStoreSlotsByBranch: {
+                ...(c.extraStoreSlotsByBranch || {}),
+                [bidStr]: Number(c.extraStoreSlotsByBranch?.[bidStr] || 0) + addCount,
+              },
+            }
+          : c
+      );
+    }
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.companies = inMemoryCompanies;
+    inMemoryPhpState.branches = inMemoryBranches;
+    saveStateToDisk();
+    return res.json({
+      success: true,
+      companies: inMemoryCompanies,
+      branches: inMemoryBranches,
+      server_ts: now,
+    });
+  }
+
+  // =========================================================================
+  // SAVED SALES COMPARISONS (PER USER + PER COMPANY)
+  // =========================================================================
+  if (action === 'v2_list_sales_comparisons') {
+    const operator = resolveRequestOperator(req);
+    const uid = String(operator?.id ?? req.query?.userId ?? req.body?.userId ?? '').trim();
+    const companyId = String(operator?.companyId ?? operator?.company_id ?? req.query?.companyId ?? req.body?.companyId ?? '').trim();
+    const list = inMemorySavedSalesComparisons
+      .filter((c: any) => c && (!uid || String(c.userId) === uid) && (!companyId || String(c.companyId) === companyId))
+      .sort((a: any, b: any) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+    return res.json({ success: true, list, server_ts: now });
+  }
+
+  if (action === 'v2_save_sales_comparison') {
+    const operator = resolveRequestOperator(req);
+    const body = req.body || {};
+    const roleLower = String(operator?.role || body.role || '').trim().toLowerCase();
+    if (['store admin', 'store manager', 'retailer', 'wholesaler', 'agent', 'affiliate'].includes(roleLower)) {
+      return res.status(403).json({ success: false, error: 'Sales Comparison is restricted to Branch and Company Admins.' });
+    }
+    const uid = String(operator?.id ?? body.userId ?? '').trim();
+    const companyId = String(operator?.companyId ?? operator?.company_id ?? body.companyId ?? '').trim();
+    const name = String(body.name || '').trim();
+    if (!uid || !companyId || !name) {
+      return res.status(400).json({ success: false, error: 'userId, companyId, and comparison name are required.' });
+    }
+    const nowIso = new Date().toISOString();
+    const id = body.id ? String(body.id) : `cmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const record = {
+      id,
+      userId: uid,
+      companyId,
+      name,
+      mode: body.mode || 'today_vs_yesterday',
+      primaryStart: body.primaryStart ?? body.dateAStart,
+      primaryEnd: body.primaryEnd ?? body.dateAEnd,
+      compareStart: body.compareStart ?? body.dateBStart,
+      compareEnd: body.compareEnd ?? body.dateBEnd,
+      leftUnitId: body.leftUnitId ?? body.selectedBranchA ?? body.selectedStoreA ?? null,
+      rightUnitId: body.rightUnitId ?? body.selectedBranchB ?? body.selectedStoreB ?? null,
+      createdAt: body.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    const idx = inMemorySavedSalesComparisons.findIndex((c: any) => String(c.id) === id);
+    if (idx >= 0) {
+      inMemorySavedSalesComparisons[idx] = { ...inMemorySavedSalesComparisons[idx], ...record };
+    } else {
+      inMemorySavedSalesComparisons.unshift(record);
+    }
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.savedSalesComparisons = inMemorySavedSalesComparisons;
+    saveStateToDisk();
+    return res.json({ success: true, comparison: record, server_ts: now });
+  }
+
+  if (action === 'v2_delete_sales_comparison') {
+    const operator = resolveRequestOperator(req);
+    const id = String(req.body?.id ?? req.query?.id ?? '').trim();
+    const uid = String(operator?.id ?? req.body?.userId ?? '').trim();
+    const existing = inMemorySavedSalesComparisons.find((c: any) => String(c.id) === id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Saved comparison not found.' });
+    }
+    if (uid && String(existing.userId) !== uid && operator?.role !== 'Super Admin' && operator?.role !== 'Admin') {
+      return res.status(403).json({ success: false, error: 'Cannot delete another user comparison.' });
+    }
+    inMemorySavedSalesComparisons = inMemorySavedSalesComparisons.filter((c: any) => String(c.id) !== id);
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.savedSalesComparisons = inMemorySavedSalesComparisons;
+    saveStateToDisk();
+    return res.json({ success: true, id, server_ts: now });
+  }
+
+  // =========================================================================
+  // TEAM CHAT (STRICTLY PER COMPANY, REAL-TIME WS + REST SYNC)
+  // =========================================================================
+  if (action === 'v2_list_team_chat') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) {
+      return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    }
+    const opUid = String(operator.id);
+    const reqCompanyId = String(req.query?.companyId ?? req.body?.companyId ?? '').trim();
+    const opCompanyId = operator.role === 'Super Admin' && reqCompanyId
+      ? reqCompanyId
+      : String(operator.companyId ?? operator.company_id ?? '').trim();
+    if (!opCompanyId) {
+      return res.status(400).json({ success: false, error: 'Company scope is required for Team Chat.' });
+    }
+    if (operator.role !== 'Super Admin' && reqCompanyId && reqCompanyId !== opCompanyId) {
+      return res.status(403).json({ success: false, error: 'Cross-company Team Chat access is strictly forbidden.' });
+    }
+    inMemoryActivePresenceByUser[opUid] = Date.now();
+
+    const allUsers = getAllKnownUsers();
+    const companyUsers = allUsers
+      .filter((u: any) => u && !u.isDeleted && String(u.companyId ?? u.company_id ?? '') === opCompanyId)
+      .map((u: any) => ({
+        id: u.id,
+        name: u.name || u.username,
+        username: u.username,
+        role: u.role,
+        companyId: opCompanyId,
+        branchId: u.branchId ?? u.branch_id ?? null,
+        storeId: u.storeId ?? u.store_id ?? null,
+        photoUrl: u.photoUrl || u.avatarUrl || '',
+      }));
+
+    // Auto-ensure "All Company Group" thread exists when there are users in this company
+    const allCoThreadId = `tc_co_${opCompanyId}`;
+    let allCoThread = inMemoryTeamChatThreads.find((t: any) => String(t.id) === allCoThreadId);
+    const companyMemberIds = companyUsers.map((u: any) => u.id);
+    const companyAdminIds = companyUsers.filter((u: any) => String(u.role) === 'Admin').map((u: any) => u.id);
+    if (!allCoThread && companyMemberIds.length > 0) {
+      const coObj = inMemoryCompanies.find((c: any) => String(c.id) === opCompanyId);
+      const nowIso = new Date().toISOString();
+      allCoThread = {
+        id: allCoThreadId,
+        companyId: opCompanyId,
+        type: 'company_group',
+        name: `${coObj?.name || 'Company'} — All Staff`,
+        memberUserIds: companyMemberIds,
+        adminUserIds: companyAdminIds.length ? companyAdminIds : [companyMemberIds[0]],
+        createdByUserId: companyAdminIds[0] || companyMemberIds[0],
+        lastMessagePreview: '',
+        lastMessageAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      inMemoryTeamChatThreads.push(allCoThread);
+      if (!inMemoryPhpState) inMemoryPhpState = {};
+      inMemoryPhpState.teamChatThreads = inMemoryTeamChatThreads;
+      saveStateToDisk();
+    } else if (allCoThread) {
+      const mergedIds = Array.from(new Set([...(allCoThread.memberUserIds || []).map(String), ...companyMemberIds.map(String)]));
+      if (mergedIds.length !== (allCoThread.memberUserIds || []).length) {
+        allCoThread.memberUserIds = mergedIds;
+      }
+    }
+
+    const visibleThreads = inMemoryTeamChatThreads
+      .filter((t: any) => {
+        if (!t || String(t.companyId) !== opCompanyId) return false;
+        if (operator.role === 'Super Admin' || operator.role === 'Admin') return true;
+        if (t.type === 'company_group') return true;
+        return Array.isArray(t.memberUserIds) && t.memberUserIds.some((mid: any) => String(mid) === opUid);
+      })
+      .sort((a: any, b: any) => new Date(b.lastMessageAt || b.updatedAt || b.createdAt || 0).getTime() - new Date(a.lastMessageAt || a.updatedAt || a.createdAt || 0).getTime());
+
+    const visibleThreadIds = new Set(visibleThreads.map((t: any) => String(t.id)));
+    const requestedThreadId = String(req.query?.threadId ?? req.body?.threadId ?? '').trim();
+    if (requestedThreadId && !visibleThreadIds.has(requestedThreadId)) {
+      return res.status(403).json({ success: false, error: 'You do not have access to this chat thread.' });
+    }
+
+    const visibleMessages = inMemoryTeamChatMessages
+      .filter((m: any) => m && String(m.companyId) === opCompanyId && (requestedThreadId ? String(m.threadId) === requestedThreadId : visibleThreadIds.has(String(m.threadId))))
+      .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+
+    const onlineUserIds = getOnlineUserIdsForCompany(opCompanyId);
+    return res.json({
+      success: true,
+      threads: visibleThreads,
+      messages: visibleMessages,
+      companyUsers,
+      onlineUserIds,
+      server_ts: now,
+    });
+  }
+
+  if (action === 'v2_upsert_team_thread') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) {
+      return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    }
+    const body = req.body || {};
+    const opCompanyId = String(operator.companyId ?? operator.company_id ?? '').trim();
+    if (!opCompanyId) {
+      return res.status(403).json({ success: false, error: 'Only company members can create Team Chat threads.' });
+    }
+    const requestedMemberIds: Array<string | number> = Array.isArray(body.memberUserIds)
+      ? body.memberUserIds
+      : (Array.isArray(body.memberIds) ? body.memberIds : []);
+    const allUsers = getAllKnownUsers();
+    const memberUsers = requestedMemberIds
+      .map(id => allUsers.find(u => u && String(u.id) === String(id)))
+      .filter(Boolean);
+    if (memberUsers.length !== requestedMemberIds.length) {
+      return res.status(403).json({ success: false, error: 'Unknown user rejected from group.' });
+    }
+    const validation = validateGroupCreationMembers({
+      creator: operator,
+      memberUsers,
+      companyId: opCompanyId,
+    });
+    if (!validation.ok) {
+      return res.status(403).json({ success: false, error: validation.error || 'Cross-company member rejected.' });
+    }
+    const uniqueMembers = validation.validMemberIds.map(String);
+    const threadType = String(body.type || 'custom_group') as any;
+    if ((threadType === 'direct' || threadType === 'dm') && uniqueMembers.length === 2) {
+      const existingDm = inMemoryTeamChatThreads.find((t: any) =>
+        t && (t.type === 'direct' || t.type === 'dm') && String(t.companyId) === opCompanyId &&
+        Array.isArray(t.memberUserIds) && t.memberUserIds.length === 2 &&
+        uniqueMembers.every(m => t.memberUserIds.some((tm: any) => String(tm) === m))
+      );
+      if (existingDm) {
+        return res.json({ success: true, thread: existingDm, reused: true, server_ts: now });
+      }
+    }
+    const rawAdmins: Array<string | number> = Array.isArray(body.adminUserIds)
+      ? body.adminUserIds
+      : (Array.isArray(body.adminIds) ? body.adminIds : []);
+    const requestedAdmins = rawAdmins.map(String).filter((id: string) => uniqueMembers.includes(id));
+    if (!requestedAdmins.includes(String(operator.id))) requestedAdmins.unshift(String(operator.id));
+    const nowIso = new Date().toISOString();
+    const existingById = body.id ? inMemoryTeamChatThreads.find((t: any) => String(t.id) === String(body.id) && String(t.companyId) === opCompanyId) : null;
+    const resolvedType = threadType === 'dm' ? 'direct' : threadType;
+    const threadObj = existingById
+      ? {
+          ...existingById,
+          name: body.name ? String(body.name).trim() : existingById.name,
+          memberUserIds: uniqueMembers,
+          adminUserIds: requestedAdmins,
+          branchId: body.branchId ?? existingById.branchId ?? null,
+          storeId: body.storeId ?? existingById.storeId ?? null,
+          updatedAt: nowIso,
+        }
+      : {
+          id: `tc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          companyId: opCompanyId,
+          type: resolvedType,
+          name: String(body.name || (resolvedType === 'direct' ? 'Direct Message' : 'Team Group')).trim(),
+          branchId: body.branchId ?? null,
+          storeId: body.storeId ?? null,
+          memberUserIds: uniqueMembers,
+          adminUserIds: requestedAdmins,
+          createdByUserId: operator.id,
+          lastMessagePreview: '',
+          lastMessageAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+    if (!existingById) inMemoryTeamChatThreads.unshift(threadObj);
+    else {
+      inMemoryTeamChatThreads = inMemoryTeamChatThreads.map((t: any) => String(t.id) === String(threadObj.id) ? threadObj : t);
+    }
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.teamChatThreads = inMemoryTeamChatThreads;
+    appendChatAuditLog(operator, 'TEAM_CHAT_THREAD', `${existingById ? 'Updated' : 'Created'} ${threadObj.type} "${threadObj.name}" (${uniqueMembers.length} members)`);
+    saveStateToDisk();
+    broadcastChatWs(
+      c => c.companyId === opCompanyId && uniqueMembers.includes(c.userId),
+      { type: 'team:thread_upsert', companyId: opCompanyId, thread: threadObj }
+    );
+    return res.json({ success: true, thread: threadObj, server_ts: now });
+  }
+
+  if (action === 'v2_send_team_message') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) {
+      return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    }
+    const body = req.body || {};
+    const opUid = String(operator.id);
+    const opCompanyId = String(operator.companyId ?? operator.company_id ?? '').trim();
+    const threadId = String(body.threadId || '').trim();
+    const thread = inMemoryTeamChatThreads.find((t: any) => String(t.id) === threadId);
+    if (!thread) {
+      return res.status(404).json({ success: false, error: 'Chat thread not found.' });
+    }
+    if (String(thread.companyId) !== opCompanyId) {
+      return res.status(403).json({ success: false, error: 'Cross-company messaging is forbidden.' });
+    }
+    const isMember =
+      thread.type === 'company_group' ||
+      String(operator.role) === 'Admin' ||
+      (Array.isArray(thread.memberUserIds) && thread.memberUserIds.some((mid: any) => String(mid) === opUid));
+    if (!isMember) {
+      return res.status(403).json({ success: false, error: 'You are not a member of this thread.' });
+    }
+    const attachments: any[] = Array.isArray(body.attachments) ? body.attachments : [];
+    for (const att of attachments) {
+      const check = validateChatAttachment(att);
+      if (!check.ok) {
+        return res.status(400).json({ success: false, error: check.error || 'Invalid attachment.' });
+      }
+    }
+    const rawBody = String(body.body ?? body.content ?? '').trim();
+    if (!rawBody && attachments.length === 0) {
+      return res.status(400).json({ success: false, error: 'Message text or attachment required.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const activeClientsInThread = new Set(
+      Array.from(chatWsClients)
+        .filter(c => c.ws.readyState === WebSocket.OPEN && c.companyId === opCompanyId && c.activeTab === 'team' && c.activeThreadId === threadId)
+        .map(c => c.userId)
+    );
+    const onlineInCompany = getOnlineUserIdsForCompany(opCompanyId);
+    const threadMemberIds = (thread.memberUserIds || []).map(String);
+    const deliveredTo: Record<string, string> = { [opUid]: nowIso };
+    onlineInCompany.filter(id => threadMemberIds.includes(id)).forEach(id => { deliveredTo[id] = nowIso; });
+    const readBy: Record<string, string> = { [opUid]: nowIso };
+    Array.from(activeClientsInThread).forEach(id => { readBy[id] = nowIso; });
+
+    const msgObj = {
+      id: body.clientMessageId ? String(body.clientMessageId) : `tm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      threadId,
+      companyId: opCompanyId,
+      branchId: thread.branchId ?? operator.branchId ?? null,
+      storeId: thread.storeId ?? operator.storeId ?? null,
+      senderUserId: operator.id,
+      senderName: operator.name || operator.username,
+      senderRole: operator.role,
+      body: rawBody,
+      replyToMessageId: body.replyToMessageId || null,
+      replyToSenderName: body.replyToSenderName || null,
+      replyToPreview: body.replyToPreview ? String(body.replyToPreview).slice(0, 120) : null,
+      forwardedFromMessageId: body.forwardedFromMessageId || null,
+      attachments,
+      deliveredTo,
+      readBy,
+      editedAt: null,
+      isDeleted: false,
+      deletedAt: null,
+      deletedByUserId: null,
+      createdAt: nowIso,
+    };
+
+    inMemoryTeamChatMessages.push(msgObj);
+    const previewText = rawBody
+      ? rawBody.slice(0, 90)
+      : (attachments[0]?.name || attachments[0]?.orderNumber || `[${attachments[0]?.kind || 'attachment'}]`);
+    thread.lastMessagePreview = previewText;
+    thread.lastMessageAt = nowIso;
+    thread.updatedAt = nowIso;
+
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.teamChatMessages = inMemoryTeamChatMessages;
+    inMemoryPhpState.teamChatThreads = inMemoryTeamChatThreads;
+    appendChatAuditLog(operator, 'TEAM_CHAT_MESSAGE', `Sent message in "${thread.name}": ${previewText}`, { threadId, messageId: msgObj.id });
+    saveStateToDisk();
+
+    const memberSet = new Set(threadMemberIds);
+    broadcastChatWs(
+      c => c.companyId === opCompanyId && (memberSet.has(c.userId) || thread.type === 'company_group'),
+      { type: 'team:message', companyId: opCompanyId, threadId, message: msgObj, thread }
+    );
+
+    const allUsers = getAllKnownUsers();
+    const companyObj = inMemoryCompanies.find((c: any) => String(c.id) === opCompanyId);
+    const recipientMembers = allUsers.filter((u: any) =>
+      u &&
+      String(u.companyId ?? u.company_id ?? '') === opCompanyId &&
+      (memberSet.has(String(u.id)) || thread.type === 'company_group') &&
+      String(u.id) !== opUid &&
+      !activeClientsInThread.has(String(u.id))
+    );
+    for (const targetU of recipientMembers) {
+      try {
+        await dispatchPushInternal({
+          type: 'team_chat_message',
+          title: `${operator.name || operator.username} • ${thread.name}`,
+          body: previewText,
+          companyId: opCompanyId,
+          companyName: companyObj?.name || '',
+          branchId: targetU.branchId ?? thread.branchId ?? null,
+          storeId: targetU.storeId ?? thread.storeId ?? null,
+          actorUserId: operator.id,
+          toUserId: targetU.id,
+          activeChatUserIds: Array.from(activeClientsInThread),
+          conversationId: threadId,
+          relatedPage: 'team-chat',
+          relatedId: threadId,
+        });
+      } catch {}
+    }
+
+    return res.json({ success: true, message: msgObj, thread, server_ts: now });
+  }
+
+  if (action === 'v2_edit_team_message') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    const messageId = String(req.body?.messageId || '').trim();
+    const nextBody = String(req.body?.body ?? req.body?.content ?? '').trim();
+    if (!messageId || !nextBody) return res.status(400).json({ success: false, error: 'messageId and body required.' });
+    const msg = inMemoryTeamChatMessages.find((m: any) => String(m.id) === messageId);
+    if (!msg) return res.status(404).json({ success: false, error: 'Message not found.' });
+    if (!canEditTeamMessage(operator, msg)) {
+      return res.status(403).json({ success: false, error: 'You can only edit your own non-deleted messages.' });
+    }
+    const nowIso = new Date().toISOString();
+    msg.body = nextBody;
+    msg.editedAt = nowIso;
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.teamChatMessages = inMemoryTeamChatMessages;
+    appendChatAuditLog(operator, 'TEAM_CHAT_EDIT', `Edited message ${messageId} in thread ${msg.threadId}`);
+    saveStateToDisk();
+    broadcastChatWs(
+      c => c.companyId === String(msg.companyId),
+      { type: 'team:message_update', companyId: String(msg.companyId), threadId: String(msg.threadId), message: msg }
+    );
+    return res.json({ success: true, message: msg, server_ts: now });
+  }
+
+  if (action === 'v2_delete_team_message') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    const messageId = String(req.body?.messageId || '').trim();
+    const msg = inMemoryTeamChatMessages.find((m: any) => String(m.id) === messageId);
+    if (!msg) return res.status(404).json({ success: false, error: 'Message not found.' });
+    if (!canDeleteTeamMessage({ user: operator, message: msg, stores: inMemoryStores, branches: inMemoryBranches })) {
+      return res.status(403).json({ success: false, error: 'Permission denied to delete this message.' });
+    }
+    const nowIso = new Date().toISOString();
+    msg.isDeleted = true;
+    msg.deletedAt = nowIso;
+    msg.deletedByUserId = operator.id;
+    msg.body = 'This message was deleted';
+    msg.attachments = [];
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.teamChatMessages = inMemoryTeamChatMessages;
+    appendChatAuditLog(operator, 'TEAM_CHAT_DELETE', `Deleted message ${messageId} in thread ${msg.threadId}`);
+    saveStateToDisk();
+    broadcastChatWs(
+      c => c.companyId === String(msg.companyId),
+      { type: 'team:message_update', companyId: String(msg.companyId), threadId: String(msg.threadId), message: msg }
+    );
+    return res.json({ success: true, message: msg, server_ts: now });
+  }
+
+  if (action === 'v2_mark_team_receipt') {
+    const operator = resolveRequestOperator(req);
+    if (!operator) return res.status(401).json({ success: false, error: 'Operator authentication required.' });
+    const opUid = String(operator.id);
+    const opCompanyId = String(operator.companyId ?? operator.company_id ?? '').trim();
+    const threadId = String(req.body?.threadId || '').trim();
+    const status = String(req.body?.status || 'read');
+    const thread = inMemoryTeamChatThreads.find((t: any) => String(t.id) === threadId);
+    if (!thread || String(thread.companyId) !== opCompanyId) {
+      return res.status(403).json({ success: false, error: 'Invalid thread scope.' });
+    }
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+    for (const m of inMemoryTeamChatMessages) {
+      if (String(m.threadId) !== threadId || String(m.companyId) !== opCompanyId) continue;
+      if (!m.deliveredTo || typeof m.deliveredTo !== 'object' || Array.isArray(m.deliveredTo)) m.deliveredTo = {};
+      if (!m.deliveredTo[opUid]) {
+        m.deliveredTo[opUid] = nowIso;
+        updatedCount++;
+      }
+      if (status === 'read') {
+        if (!m.readBy || typeof m.readBy !== 'object' || Array.isArray(m.readBy)) m.readBy = {};
+        if (!m.readBy[opUid]) {
+          m.readBy[opUid] = nowIso;
+          updatedCount++;
+        }
+      }
+    }
+    if (updatedCount > 0) {
+      if (!inMemoryPhpState) inMemoryPhpState = {};
+      inMemoryPhpState.teamChatMessages = inMemoryTeamChatMessages;
+      saveStateToDisk();
+      broadcastChatWs(
+        c => c.companyId === opCompanyId,
+        { type: 'team:receipt', companyId: opCompanyId, threadId, userId: opUid, status, timestamp: nowIso }
+      );
+    }
+    return res.json({ success: true, updatedCount, server_ts: now });
+  }
+
+  // =========================================================================
+  // SUPPORT CHAT (STRICTLY COMPANY ADMIN <-> SUPER ADMIN, ONE CANONICAL THREAD PER COMPANY)
+  // =========================================================================
+  if (action === 'v2_list_support_chat') {
+    const operator = resolveRequestOperator(req);
+    if (!operator || !canAccessSupportChat(operator)) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCESS_DENIED',
+        error: 'Access Denied: Support Chat is restricted to Company Admins and Super Admins.'
+      });
+    }
+    const isSuper = String(operator.role || '').trim().toLowerCase() === 'super admin' || operator.isRoot === true;
+    const allUsers = getAllKnownUsers();
+
+    if (isSuper) {
+      const threads = [...inMemorySupportChatThreads].sort((a: any, b: any) =>
+        new Date(b.lastMessageAt || b.updatedAt || b.createdAt || 0).getTime() -
+        new Date(a.lastMessageAt || a.updatedAt || a.createdAt || 0).getTime()
+      );
+      const requestedThreadId = String(req.query?.threadId ?? req.body?.threadId ?? '').trim();
+      const messages = inMemorySupportChatMessages
+        .filter((m: any) => !requestedThreadId || String(m.threadId) === requestedThreadId)
+        .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+      return res.json({ success: true, threads, messages, server_ts: now });
+    }
+
+    const opCompanyId = String(operator.companyId ?? operator.company_id ?? '').trim();
+    const companyObj = inMemoryCompanies.find((c: any) => String(c.id) === opCompanyId) || { id: opCompanyId, name: 'My Company' };
+    const companyAdminUser = allUsers.find((u: any) => String(u.companyId ?? u.company_id ?? '') === opCompanyId && String(u.role) === 'Admin') || operator;
+    const { thread, threads: nextThreads, created } = getOrCreateCanonicalSupportThread({
+      threads: inMemorySupportChatThreads,
+      companyId: opCompanyId,
+      companyName: companyObj.name || `Company #${opCompanyId}`,
+      companyAdminUserId: companyAdminUser?.id ?? null,
+      companyAdminName: companyAdminUser?.name || companyAdminUser?.username || 'Company Admin',
+    });
+    inMemorySupportChatThreads = nextThreads;
+    if (created) {
+      if (!inMemoryPhpState) inMemoryPhpState = {};
+      inMemoryPhpState.supportChatThreads = inMemorySupportChatThreads;
+      saveStateToDisk();
+    }
+    const messages = inMemorySupportChatMessages
+      .filter((m: any) => String(m.threadId) === String(thread.id) && String(m.companyId) === opCompanyId)
+      .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+    return res.json({ success: true, threads: [thread], messages, server_ts: now });
+  }
+
+  if (action === 'v2_send_support_message') {
+    const operator = resolveRequestOperator(req);
+    if (!operator || !canAccessSupportChat(operator)) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCESS_DENIED',
+        error: 'Access Denied: Support Chat is restricted to Company Admins and Super Admins.'
+      });
+    }
+    const body = req.body || {};
+    const isSuper = String(operator.role || '').trim().toLowerCase() === 'super admin' || operator.isRoot === true;
+    const targetCompanyId = isSuper
+      ? String(body.companyId || '').trim()
+      : String(operator.companyId ?? operator.company_id ?? '').trim();
+    if (!targetCompanyId) {
+      return res.status(400).json({ success: false, error: 'Target companyId is required for Support Chat.' });
+    }
+    const attachments: any[] = Array.isArray(body.attachments) ? body.attachments : [];
+    for (const att of attachments) {
+      const check = validateChatAttachment(att);
+      if (!check.ok) {
+        return res.status(400).json({ success: false, error: check.error || 'Invalid attachment.' });
+      }
+    }
+    const msgBody = String(body.body ?? body.content ?? '').trim();
+    const orderRef = body.orderRef ? String(body.orderRef).trim() : null;
+    if (!msgBody && !orderRef && attachments.length === 0) {
+      return res.status(400).json({ success: false, error: 'Support message, Order ID, or attachment required.' });
+    }
+
+    const companyObj = inMemoryCompanies.find((c: any) => String(c.id) === targetCompanyId) || { id: targetCompanyId, name: `Company #${targetCompanyId}` };
+    const companyAdminUser = getAllKnownUsers().find((u: any) => String(u.companyId ?? u.company_id ?? '') === targetCompanyId && String(u.role) === 'Admin') || (!isSuper ? operator : null);
+    const { thread, threads: nextThreads } = getOrCreateCanonicalSupportThread({
+      threads: inMemorySupportChatThreads,
+      companyId: targetCompanyId,
+      companyName: companyObj.name || `Company #${targetCompanyId}`,
+      companyAdminUserId: companyAdminUser?.id ?? null,
+      companyAdminName: companyAdminUser?.name || companyAdminUser?.username || 'Company Admin',
+    });
+    inMemorySupportChatThreads = nextThreads;
+
+    const nowIso = new Date().toISOString();
+    const msgObj = {
+      id: body.clientMessageId ? String(body.clientMessageId) : `sm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      threadId: thread.id,
+      companyId: targetCompanyId,
+      senderUserId: operator.id,
+      senderName: operator.name || operator.username,
+      senderRole: isSuper ? 'Super Admin' : 'Admin',
+      body: msgBody,
+      orderRef,
+      attachments,
+      readByAdminAt: !isSuper ? nowIso : null,
+      readBySuperAdminAt: isSuper ? nowIso : null,
+      createdAt: nowIso,
+    };
+    inMemorySupportChatMessages.push(msgObj);
+    const previewText = msgBody
+      ? msgBody.slice(0, 100)
+      : (orderRef ? `Order Inquiry: ${orderRef}` : '[Screenshot Attachment]');
+    thread.lastMessagePreview = previewText;
+    thread.lastMessageAt = nowIso;
+    thread.updatedAt = nowIso;
+    if (isSuper) {
+      thread.unreadForCompanyAdmin = Number(thread.unreadForCompanyAdmin || 0) + 1;
+    } else {
+      thread.unreadForSuperAdmin = Number(thread.unreadForSuperAdmin || 0) + 1;
+    }
+
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.supportChatThreads = inMemorySupportChatThreads;
+    inMemoryPhpState.supportChatMessages = inMemorySupportChatMessages;
+    appendChatAuditLog(operator, 'SUPPORT_CHAT_MESSAGE', `Support message in ${companyObj.name}: ${previewText}`, { threadId: thread.id });
+    saveStateToDisk();
+
+    broadcastChatWs(
+      c => c.role === 'Super Admin' || (c.role === 'Admin' && c.companyId === targetCompanyId),
+      { type: 'support:message', companyId: targetCompanyId, threadId: thread.id, message: msgObj, thread }
+    );
+
+    return res.json({ success: true, message: msgObj, thread, server_ts: now });
+  }
+
+  if (action === 'v2_mark_support_read') {
+    const operator = resolveRequestOperator(req);
+    if (!operator || !canAccessSupportChat(operator)) {
+      return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Access Denied.' });
+    }
+    const isSuper = String(operator.role || '').trim().toLowerCase() === 'super admin' || operator.isRoot === true;
+    const threadId = String(req.body?.threadId || '').trim();
+    const thread = inMemorySupportChatThreads.find((t: any) => String(t.id) === threadId);
+    if (!thread) return res.json({ success: true, server_ts: now });
+    if (!isSuper && String(thread.companyId) !== String(operator.companyId ?? operator.company_id ?? '')) {
+      return res.status(403).json({ success: false, error: 'Cross-company Support Chat access denied.' });
+    }
+    const nowIso = new Date().toISOString();
+    if (isSuper) thread.unreadForSuperAdmin = 0;
+    else thread.unreadForCompanyAdmin = 0;
+    for (const m of inMemorySupportChatMessages) {
+      if (String(m.threadId) !== threadId) continue;
+      if (isSuper && !m.readBySuperAdminAt) m.readBySuperAdminAt = nowIso;
+      if (!isSuper && !m.readByAdminAt) m.readByAdminAt = nowIso;
+    }
+    if (!inMemoryPhpState) inMemoryPhpState = {};
+    inMemoryPhpState.supportChatThreads = inMemorySupportChatThreads;
+    inMemoryPhpState.supportChatMessages = inMemorySupportChatMessages;
+    saveStateToDisk();
+    broadcastChatWs(
+      c => c.role === 'Super Admin' || (c.role === 'Admin' && c.companyId === String(thread.companyId)),
+      { type: 'support:receipt', threadId: thread.id, thread }
+    );
+    return res.json({ success: true, thread, server_ts: now });
+  }
+
   const activeSponsors = inMemorySponsors
     .filter(s => !s.deleted_at && !s.is_archived && s.status !== 'EXPIRED' && s.status !== 'ARCHIVED' && (s.is_active === 1 || s.is_active === true))
     .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
@@ -2000,6 +3266,20 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
     resData.suppliers = Array.isArray(inMemoryPhpState?.suppliers) ? inMemoryPhpState.suppliers : (Array.isArray(resData.suppliers) ? resData.suppliers : []);
     resData.customers = Array.isArray(inMemoryPhpState?.customers) ? inMemoryPhpState.customers : (Array.isArray(resData.customers) ? resData.customers : []);
     resData.taxes = Array.isArray(inMemoryPhpState?.taxes) ? inMemoryPhpState.taxes : (Array.isArray(resData.taxes) ? resData.taxes : []);
+    resData.quotations = Array.isArray(inMemoryPhpState?.quotations) ? inMemoryPhpState.quotations : [];
+    resData.salesReturns = Array.isArray(inMemoryPhpState?.salesReturns) ? inMemoryPhpState.salesReturns : [];
+    resData.stocktakes = Array.isArray(inMemoryPhpState?.stocktakes) ? inMemoryPhpState.stocktakes : [];
+    resData.orderPayments = Array.isArray(inMemoryPhpState?.orderPayments) ? inMemoryPhpState.orderPayments : [];
+    resData.customerReceivables = Array.isArray(inMemoryPhpState?.customerReceivables) ? inMemoryPhpState.customerReceivables : [];
+    resData.supplierPayments = Array.isArray(inMemoryPhpState?.supplierPayments) ? inMemoryPhpState.supplierPayments : [];
+    resData.manufacturingProducts = Array.isArray(inMemoryPhpState?.manufacturingProducts) ? inMemoryPhpState.manufacturingProducts : [];
+    resData.expansionPaymentRequests = inMemoryExpansionPaymentRequests;
+    resData.userNotificationSettings = inMemoryUserNotificationSettings;
+    resData.savedSalesComparisons = inMemorySavedSalesComparisons;
+    resData.teamChatThreads = inMemoryTeamChatThreads;
+    resData.teamChatMessages = inMemoryTeamChatMessages;
+    resData.supportChatThreads = inMemorySupportChatThreads;
+    resData.supportChatMessages = inMemorySupportChatMessages;
 
     if (since > 0) {
       const incProducts = filteredProducts.filter((p: any) => {
@@ -2070,6 +3350,14 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
         suppliers: resData.suppliers,
         customers: resData.customers,
         taxes: resData.taxes,
+        quotations: resData.quotations,
+        salesReturns: resData.salesReturns,
+        stocktakes: resData.stocktakes,
+        orderPayments: resData.orderPayments,
+        customerReceivables: resData.customerReceivables,
+        supplierPayments: resData.supplierPayments,
+        manufacturingProducts: resData.manufacturingProducts,
+        expansionPaymentRequests: resData.expansionPaymentRequests,
         state: resData
       });
     }
@@ -2106,6 +3394,19 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
       suppliers: resData.suppliers,
       customers: resData.customers,
       taxes: resData.taxes,
+      quotations: resData.quotations,
+      salesReturns: resData.salesReturns,
+      stocktakes: resData.stocktakes,
+      orderPayments: resData.orderPayments,
+      customerReceivables: resData.customerReceivables,
+      supplierPayments: resData.supplierPayments,
+      manufacturingProducts: resData.manufacturingProducts,
+      expansionPaymentRequests: resData.expansionPaymentRequests,
+      savedSalesComparisons: resData.savedSalesComparisons,
+      teamChatThreads: resData.teamChatThreads,
+      teamChatMessages: resData.teamChatMessages,
+      supportChatThreads: resData.supportChatThreads,
+      supportChatMessages: resData.supportChatMessages,
       data: resData,
       state: resData
     });
@@ -2264,13 +3565,26 @@ const handlePhpApi = (req: express.Request, res: express.Response) => {
       'flashSales', 'stories', 'disputes', 'productReturns', 'installmentPlans', 'installmentOrders',
       'installmentPayments', 'escrowTransactions', 'deliveries', 'offers', 'groupDeals', 'traReceipts',
       'boms', 'bomOutputs', 'productionRuns', 'qcTemplates', 'qcTemplateParameters', 'qcChecks',
-      'productionAuditLogs'
+      'productionAuditLogs',
+      'quotations', 'salesReturns', 'stocktakes', 'orderPayments', 'customerReceivables',
+      'supplierPayments', 'manufacturingProducts', 'savedSalesComparisons',
+      'teamChatThreads', 'teamChatMessages', 'supportChatThreads', 'supportChatMessages'
     ];
     for (const key of extraCollections) {
       if (incomingData?.[key] && Array.isArray(incomingData[key])) {
         if (!inMemoryPhpState) inMemoryPhpState = {};
         inMemoryPhpState[key] = mergeArrayCollectionById(inMemoryPhpState[key], incomingData[key]);
       }
+    }
+    if (Array.isArray(inMemoryPhpState?.savedSalesComparisons)) inMemorySavedSalesComparisons = inMemoryPhpState.savedSalesComparisons;
+    if (Array.isArray(inMemoryPhpState?.teamChatThreads)) inMemoryTeamChatThreads = inMemoryPhpState.teamChatThreads;
+    if (Array.isArray(inMemoryPhpState?.teamChatMessages)) inMemoryTeamChatMessages = inMemoryPhpState.teamChatMessages;
+    if (Array.isArray(inMemoryPhpState?.supportChatThreads)) inMemorySupportChatThreads = inMemoryPhpState.supportChatThreads;
+    if (Array.isArray(inMemoryPhpState?.supportChatMessages)) inMemorySupportChatMessages = inMemoryPhpState.supportChatMessages;
+    if (incomingData?.expansionPaymentRequests && Array.isArray(incomingData.expansionPaymentRequests)) {
+      inMemoryExpansionPaymentRequests = mergeArrayCollectionById(inMemoryExpansionPaymentRequests, incomingData.expansionPaymentRequests);
+      if (!inMemoryPhpState) inMemoryPhpState = {};
+      inMemoryPhpState.expansionPaymentRequests = inMemoryExpansionPaymentRequests;
     }
 
     inMemoryStateVersion = Date.now();
@@ -2296,6 +3610,7 @@ app.use((req, res, next) => {
     return handleCopilotStream(req, res);
   }
   if (
+    String(action || '').startsWith('v2_') ||
     action === 'get_audit_logs' ||
     action === 'check_timestamp' ||
     action === 'snapshot' ||
@@ -2368,6 +3683,13 @@ app.all("/api/getCompanySnapshot.php", (req, res) => {
   const taxes = Array.isArray(inMemoryPhpState?.taxes) ? inMemoryPhpState.taxes : [];
   const posShifts = Array.isArray(inMemoryPhpState?.posShifts) ? inMemoryPhpState.posShifts : [];
   const stockTransfers = Array.isArray(inMemoryPhpState?.stockTransfers) ? inMemoryPhpState.stockTransfers : [];
+  const quotations = Array.isArray(inMemoryPhpState?.quotations) ? inMemoryPhpState.quotations : [];
+  const salesReturns = Array.isArray(inMemoryPhpState?.salesReturns) ? inMemoryPhpState.salesReturns : [];
+  const stocktakes = Array.isArray(inMemoryPhpState?.stocktakes) ? inMemoryPhpState.stocktakes : [];
+  const orderPayments = Array.isArray(inMemoryPhpState?.orderPayments) ? inMemoryPhpState.orderPayments : [];
+  const customerReceivables = Array.isArray(inMemoryPhpState?.customerReceivables) ? inMemoryPhpState.customerReceivables : [];
+  const supplierPayments = Array.isArray(inMemoryPhpState?.supplierPayments) ? inMemoryPhpState.supplierPayments : [];
+  const manufacturingProducts = Array.isArray(inMemoryPhpState?.manufacturingProducts) ? inMemoryPhpState.manufacturingProducts : [];
 
   return res.json({
     success: true,
@@ -2389,9 +3711,190 @@ app.all("/api/getCompanySnapshot.php", (req, res) => {
     taxes,
     posShifts,
     stockTransfers,
+    quotations,
+    salesReturns,
+    stocktakes,
+    orderPayments,
+    customerReceivables,
+    supplierPayments,
+    manufacturingProducts,
+    savedSalesComparisons: inMemorySavedSalesComparisons.filter((c: any) => !companyId || String(c.companyId) === companyId),
+    teamChatThreads: inMemoryTeamChatThreads.filter((t: any) => !companyId || String(t.companyId) === companyId),
+    teamChatMessages: inMemoryTeamChatMessages.filter((m: any) => !companyId || String(m.companyId) === companyId),
+    expansionPaymentRequests: inMemoryExpansionPaymentRequests,
     server_ts: now,
     version: inMemoryStateVersion
   });
+});
+
+// ============================================================
+// TARGETED WEB PUSH NOTIFICATIONS API (STRICT NO-BROADCAST)
+// ============================================================
+app.get("/api/push/vapid-public-key", (_req, res) => {
+  res.json({ success: true, publicKey: vapidPublicKey || null });
+});
+
+app.post("/api/push/subscribe", (req, res) => {
+  const body = req.body || {};
+  const userId = body.userId ?? req.headers['x-operator-id'];
+  if (!userId) {
+    return res.status(400).json({ success: false, error: 'userId is required' });
+  }
+  const uid = String(userId);
+  const deviceId = String(body.deviceId || `dev_${Date.now()}`);
+  const endpoint = String(body.endpoint || `inapp://${deviceId}/${uid}`);
+  const rec = {
+    id: body.id || `sub_${uid}_${deviceId}`,
+    userId: body.userId,
+    companyId: body.companyId ?? null,
+    branchId: body.branchId ?? null,
+    storeId: body.storeId ?? null,
+    role: body.role || '',
+    deviceId,
+    userAgent: body.userAgent || '',
+    endpoint,
+    p256dh: body.p256dh || body.keys?.p256dh || '',
+    auth: body.auth || body.keys?.auth || '',
+    keys: body.keys || (body.p256dh && body.auth ? { p256dh: body.p256dh, auth: body.auth } : undefined),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  inMemoryPushSubscriptions = inMemoryPushSubscriptions.filter(
+    (s: any) => !(String(s.userId) === uid && (s.deviceId === deviceId || s.endpoint === endpoint))
+  );
+  inMemoryPushSubscriptions.push(rec);
+  inMemoryActivePresenceByUser[uid] = Date.now();
+  saveStateToDisk();
+  return res.json({ success: true, subscription: rec });
+});
+
+app.post("/api/push/unsubscribe", (req, res) => {
+  const { userId, deviceId, endpoint } = req.body || {};
+  if (!userId) {
+    return res.status(400).json({ success: false, error: 'userId is required' });
+  }
+  const uid = String(userId);
+  inMemoryPushSubscriptions = inMemoryPushSubscriptions.filter((s: any) => {
+    if (String(s.userId) !== uid) return true;
+    if (deviceId && s.deviceId === deviceId) return false;
+    if (endpoint && s.endpoint === endpoint) return false;
+    return !deviceId && !endpoint ? false : true;
+  });
+  saveStateToDisk();
+  return res.json({ success: true });
+});
+
+app.get("/api/push/preferences", (req, res) => {
+  const uid = String(req.query.user_id || req.query.userId || '');
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'user_id required' });
+  }
+  const prefs = inMemoryUserNotificationSettings[uid] || {
+    userId: uid,
+    allowPush: true,
+    allowSound: true,
+    allowEmail: false,
+    mutedTypes: [],
+  };
+  return res.json({ success: true, preferences: prefs });
+});
+
+app.post("/api/push/preferences", (req, res) => {
+  const body = req.body || {};
+  const uid = String(body.userId ?? body.user_id ?? '');
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'userId required' });
+  }
+  const prefs = {
+    userId: body.userId ?? uid,
+    allowPush: body.allowPush !== false,
+    allowSound: body.allowSound !== false,
+    allowEmail: Boolean(body.allowEmail),
+    mutedTypes: Array.isArray(body.mutedTypes) ? body.mutedTypes : [],
+    updatedAt: new Date().toISOString(),
+  };
+  inMemoryUserNotificationSettings[uid] = prefs;
+  if (!inMemoryPhpState) inMemoryPhpState = {};
+  inMemoryPhpState.userNotificationSettings = inMemoryUserNotificationSettings;
+  saveStateToDisk();
+  return res.json({ success: true, preferences: prefs });
+});
+
+app.post("/api/push/dispatch", async (req, res) => {
+  try {
+    const result = await dispatchPushInternal(req.body || {});
+    return res.json(result);
+  } catch (err: any) {
+    if (err instanceof BroadcastRejectedError || err?.name === 'BroadcastRejectedError') {
+      return res.status(400).json({
+        success: false,
+        code: 'BROADCAST_FORBIDDEN',
+        error: err.message || 'Broadcast notifications to ALL_USERS are strictly forbidden.',
+      });
+    }
+    return res.status(500).json({ success: false, error: err?.message || 'Push dispatch error' });
+  }
+});
+
+app.get("/api/push/offline-queue", (req, res) => {
+  const uid = String(req.query.user_id || req.query.userId || '');
+  const drain = String(req.query.drain || '') === '1';
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'user_id required' });
+  }
+  inMemoryActivePresenceByUser[uid] = Date.now();
+  const list = Array.isArray(inMemoryOfflinePushQueue[uid]) ? [...inMemoryOfflinePushQueue[uid]] : [];
+  if (drain && list.length > 0) {
+    const drainedIds = new Set(list.map((n: any) => String(n.id)));
+    inMemoryPushHistory.forEach((h: any) => {
+      if (String(h.toUserId) === uid && drainedIds.has(String(h.id))) {
+        h.delivered = true;
+      }
+    });
+    inMemoryOfflinePushQueue[uid] = [];
+    saveStateToDisk();
+  }
+  return res.json({ success: true, notifications: list });
+});
+
+app.get("/api/push/history", (req, res) => {
+  const uid = String(req.query.user_id || req.query.userId || '');
+  const role = String(req.query.role || '');
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit || 100)));
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'user_id required' });
+  }
+  const caller = inMemoryUsers.find(u => String(u.id) === uid);
+  const isRootPreview = Boolean(caller?.isRoot || String(caller?.username || '').toLowerCase() === 'root_mandate')
+    && role.toLowerCase().includes('super');
+  const history = inMemoryPushHistory
+    .filter((h: any) => isRootPreview || String(h.toUserId) === uid)
+    .slice(0, limit);
+  return res.json({ success: true, history });
+});
+
+app.post("/api/push/ack", (req, res) => {
+  const { notificationId, userId, action } = req.body || {};
+  const nowIso = new Date().toISOString();
+  if (action === 'mark_all_read' && userId != null) {
+    const uid = String(userId);
+    inMemoryPushHistory.forEach((h: any) => {
+      if (String(h.toUserId) === uid && !h.readAt) {
+        h.readAt = nowIso;
+        h.delivered = true;
+      }
+    });
+  } else if (notificationId != null) {
+    const nid = String(notificationId);
+    const entry = inMemoryPushHistory.find((h: any) => String(h.id) === nid);
+    if (entry) {
+      entry.delivered = true;
+      if (!entry.readAt) entry.readAt = nowIso;
+      if (action === 'click') entry.clickedAt = nowIso;
+    }
+  }
+  saveStateToDisk();
+  return res.json({ success: true });
 });
 
 // API routes FIRST
@@ -3209,7 +4712,62 @@ async function setupServer() {
   process.once("SIGINT", shutdown);
 
   const startListening = (retryCount = 0) => {
-    const server = app.listen(PORT, "0.0.0.0", () => {
+    const httpServer = http.createServer(app);
+    const wss = new WebSocketServer({ server: httpServer, path: "/ws/chat" });
+
+    wss.on("connection", (ws, req) => {
+      const url = new URL(req.url || "/ws/chat", "http://localhost");
+      const uid = String(url.searchParams.get("userId") || "").trim();
+      const matchedUser = getAllKnownUsers().find(u => u && String(u.id) === uid);
+      const client: ChatWsClient = {
+        ws,
+        userId: matchedUser ? String(matchedUser.id) : uid,
+        companyId: matchedUser ? String(matchedUser.companyId ?? matchedUser.company_id ?? "") : String(url.searchParams.get("companyId") || ""),
+        role: matchedUser ? String(matchedUser.role || "") : String(url.searchParams.get("role") || ""),
+        branchId: matchedUser ? String(matchedUser.branchId ?? matchedUser.branch_id ?? "") : "",
+        storeId: matchedUser ? String(matchedUser.storeId ?? matchedUser.store_id ?? "") : "",
+        activeTab: url.searchParams.get("tab") === "support" ? "support" : "team",
+        activeThreadId: String(url.searchParams.get("threadId") || ""),
+        lastHeartbeatAt: Date.now(),
+      };
+      chatWsClients.add(client);
+      if (client.userId) {
+        inMemoryActivePresenceByUser[client.userId] = Date.now();
+      }
+      if (client.companyId) {
+        broadcastChatWs(
+          c => c.companyId === client.companyId,
+          { type: "presence:update", companyId: client.companyId, onlineUserIds: getOnlineUserIdsForCompany(client.companyId) }
+        );
+      }
+
+      ws.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (msg?.type === "presence:update" || msg?.type === "ping") {
+            client.lastHeartbeatAt = Date.now();
+            if (msg.activeTab === "team" || msg.activeTab === "support") client.activeTab = msg.activeTab;
+            if (typeof msg.activeThreadId === "string") client.activeThreadId = msg.activeThreadId;
+            if (client.userId) inMemoryActivePresenceByUser[client.userId] = Date.now();
+            if (msg.type === "ping") {
+              ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+            }
+          }
+        } catch {}
+      });
+
+      ws.on("close", () => {
+        chatWsClients.delete(client);
+        if (client.companyId) {
+          broadcastChatWs(
+            c => c.companyId === client.companyId,
+            { type: "presence:update", companyId: client.companyId, onlineUserIds: getOnlineUserIdsForCompany(client.companyId) }
+          );
+        }
+      });
+    });
+
+    const server = httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(`  ➜  Local:   http://localhost:${PORT}/`);
       console.log(`  ➜  Network: http://0.0.0.0:${PORT}/`);
       console.log(`Server running on http://localhost:${PORT}`);

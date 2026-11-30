@@ -1,16 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Company, Branch, Store, Customer, Supplier, Tax, StockItem, User
+  Company, Branch, Store, Customer, Supplier, Tax, StockItem, User,
+  ExpansionPaymentRequest, ExpansionType
 } from '../types';
 import { defaultTaxes } from '../initialData';
 import {
   Plus, Pencil, Trash2, X, Store as StoreIcon, Database, RefreshCw, FileText, MessageSquare,
-  Search, Loader2, Globe, Building2, CheckCircle2, AlertCircle, Copy, Lock, ShieldCheck, Download, Upload, Shield, Save
+  Search, Loader2, Globe, Building2, CheckCircle2, AlertCircle, Copy, Lock, ShieldCheck, Download, Upload, Shield, Save,
+  Layers, CreditCard, Receipt
 } from 'lucide-react';
 import { formatMoney } from '../utils/format';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { AccountStatementModal } from './AccountStatementModal';
 import { SmartMessagingModal } from './SmartMessagingModal';
+import { ExpansionPaymentModal } from './ExpansionPaymentModal';
 import { performCascadeDelete } from '../utils/cascadeDelete';
 import { toast } from '../utils/toast';
 import { getStoreCategories, getCompanyCategories, formatCompanyCategory, formatStoreCategory, cleanCategoryName, parseCategoryScope } from '../utils/categoryHelper';
@@ -18,6 +21,15 @@ import { sv, sameId, getActiveCompanyScope } from '../utils/idUtils';
 import { v2DeleteCategory, v2UpsertCategory } from '../utils/normalizedPersistence';
 import LocationPicker from './marketplace/LocationPicker';
 import { compressImageFile } from '../utils/imageCompression';
+import {
+  getCompanyBranchQuota,
+  getBranchStoreQuota,
+  validateBranchCreationQuota,
+  validateStoreCreationQuota,
+  canUserRequestOrPayExpansion,
+  calculateExpansionPrice,
+} from '../utils/quotaHelper';
+import { submitExpansionPaymentApi } from '../utils/expansionClient';
 
 interface MasterDataProps {
   currentPage: string;
@@ -85,6 +97,12 @@ export default function MasterData({
   const [activeStoreDetailsId, setActiveStoreDetailsId] = useState<number | null>(null);
   const [categoryFilterStore, setCategoryFilterStore] = useState<string>('');
   const [taxCompanyFilter, setTaxCompanyFilter] = useState<string>('all');
+  const [expansionModal, setExpansionModal] = useState<{
+    isOpen: boolean;
+    type: ExpansionType;
+    branchId?: string | number | null;
+    resubmitRequest?: ExpansionPaymentRequest | null;
+  }>({ isOpen: false, type: 'extra_branch' });
 
   const userAssignedBranchIds = React.useMemo(() => {
     const raw = [
@@ -749,7 +767,24 @@ export default function MasterData({
         saveAllData({ branches: updated });
         logAction('Edit Branch', `Modified Branch details for: ${data.name}`);
       } else {
-        const nextId = Math.max(0, ...branches.map(b => b.id)) + 1;
+        const ownerCo = companies.find(c => sameId(c.id, parsedCoId)) || null;
+        const quotaCheck = validateBranchCreationQuota({
+          isNewBranch: true,
+          company: ownerCo,
+          companyId: parsedCoId,
+          branches,
+          expansionRequests: settings?.expansionPaymentRequests || [],
+          settings,
+          currencies: settings?.currencies || [],
+        });
+        if (!quotaCheck.allowed && !isSuperAdmin) {
+          toast.error(quotaCheck.reason || t('Branch limit reached for company.'));
+          if (canUserRequestOrPayExpansion(currentUser, parsedCoId)) {
+            setExpansionModal({ isOpen: true, type: 'extra_branch' });
+          }
+          return;
+        }
+        const nextId = Math.max(0, ...branches.map(b => Number(b.id) || 0)) + 1;
         const newBranch = { ...cleanData, id: nextId };
         saveAllData({ branches: [...branches, newBranch] });
         logAction('Create Branch', `Registered new Branch: ${data.name}`);
@@ -787,16 +822,29 @@ export default function MasterData({
         saveAllData({ stores: updated });
         logAction('Edit Store', `Modified Store details for: ${data.name}`);
       } else {
+        const ownerBranch = branches.find(b => sameId(b.id, parsedBranchId)) || null;
+        const ownerCo = companies.find(c => sameId(c.id, targetStoreCoId)) || null;
+        const storeQuotaCheck = validateStoreCreationQuota({
+          isNewStore: true,
+          branch: ownerBranch,
+          company: ownerCo,
+          stores,
+          expansionRequests: settings?.expansionPaymentRequests || [],
+          settings,
+          currencies: settings?.currencies || [],
+        });
+        if (!storeQuotaCheck.allowed && !isSuperAdmin) {
+          toast.error(storeQuotaCheck.reason || t('Store limit reached for this branch.'));
+          if (canUserRequestOrPayExpansion(currentUser, targetStoreCoId)) {
+            setExpansionModal({ isOpen: true, type: 'extra_store', branchId: parsedBranchId });
+          }
+          return;
+        }
         const nextId = Math.max(0, ...stores.map(s => Number(s.id) || 0)) + 1;
         const newStore = { ...cleanData, id: nextId };
-        // Seed store stock value 0 for all items
-        const updatedStock = stockItems.map(p => ({
-          ...p,
-          stock: { ...p.stock, [nextId]: 0 }
-        }));
+        // Keep stores strictly independent: do NOT pre-seed unrelated Store A items into the new Store B
         saveAllData({
-          stores: [...stores, newStore],
-          stockItems: updatedStock
+          stores: [...stores, newStore]
         });
         logAction('Create Store', `Registered new Store: ${data.name}`);
       }
@@ -1119,7 +1167,7 @@ export default function MasterData({
         </div>
       );
 
-    case 'branches':
+    case 'branches': {
       const branchData = (isSuperAdmin
         ? branches
         : branches.filter(b => {
@@ -1132,100 +1180,238 @@ export default function MasterData({
           })
       ).filter(b => !b.isDeleted);
 
+      const quotaCoObj = companies.find(c => sameId(c.id, effectiveCompanyId)) || null;
+      const expansionReqs: ExpansionPaymentRequest[] = settings?.expansionPaymentRequests || [];
+      const branchQuota = getCompanyBranchQuota({
+        company: quotaCoObj,
+        companyId: effectiveCompanyId,
+        branches,
+        expansionRequests: expansionReqs,
+      });
+      const branchQuote = calculateExpansionPrice({
+        type: 'extra_branch',
+        company: quotaCoObj,
+        settings,
+        currencies: settings?.currencies || [],
+      });
+      const canPayExpansion = canUserRequestOrPayExpansion(currentUser, effectiveCompanyId);
+      const companyExpansionHistory = expansionReqs.filter(r => isSuperAdmin || sameId(r.companyId, effectiveCompanyId));
+
       return (
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm max-w-4xl mx-auto">
-          <div className="p-4 border-b flex items-center justify-between">
-            <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-              <Database className="w-4 h-4 text-brand" />
-              {t('Branches')}
-            </h3>
-            {isBranchAdmin ? (
-              <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200 flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5" />
-                {t('Branch Read-Only (Branch Administrator)')}
-              </span>
-            ) : (
-              <button
-                onClick={() => setEditingItem({ type: 'branch', data: { name: '', companyId: effectiveCompanyId, company_id: effectiveCompanyId } })}
-                className="bg-brand text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-brand-hover flex items-center gap-1.5 transition"
-              >
-                <Plus className="w-3.5 h-3.5" /> {t('Add Branch')}
-              </button>
-            )}
+        <div className="space-y-4 max-w-4xl mx-auto">
+          <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
+            <div className="p-4 border-b flex flex-wrap items-center justify-between gap-3">
+              <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                <Database className="w-4 h-4 text-brand" />
+                {t('Branches')}
+              </h3>
+              {isBranchAdmin ? (
+                <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200 flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5" />
+                  {t('Branch Read-Only (Branch Administrator)')}
+                </span>
+              ) : branchQuota.isLimitReached && !isSuperAdmin ? (
+                <button
+                  onClick={() => {
+                    if (!canPayExpansion) {
+                      toast.error(t('Only Company Admin can pay to add an extra Branch.'));
+                      return;
+                    }
+                    setExpansionModal({ isOpen: true, type: 'extra_branch' });
+                  }}
+                  className="bg-red-600 text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-red-700 flex items-center gap-1.5 transition shadow-xs"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  {t('Limit Reached')} — {t('Pay')} {branchQuote.formatted} {t('to Add Branch')}
+                </button>
+              ) : (
+                <button
+                  onClick={() => setEditingItem({ type: 'branch', data: { name: '', companyId: effectiveCompanyId, company_id: effectiveCompanyId } })}
+                  className="bg-brand text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-brand-hover flex items-center gap-1.5 transition"
+                >
+                  <Plus className="w-3.5 h-3.5" /> {t('Add Branch')}
+                </button>
+              )}
+            </div>
+
+            {/* Company Branch Quota Bar */}
+            <div className={`px-4 py-3 border-b ${branchQuota.isLimitReached ? 'bg-red-50/70 border-red-200' : 'bg-slate-50/70 border-gray-100'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-brand" />
+                  {quotaCoObj?.name || t('Company')}: {t('Branches Used')}: {branchQuota.used} / {branchQuota.limit}
+                </span>
+                <span className={`font-bold ${branchQuota.isLimitReached ? 'text-red-700' : 'text-emerald-700'}`}>
+                  {branchQuota.isLimitReached
+                    ? t('Limit Reached for Company')
+                    : `${branchQuota.remaining} ${t('remaining free')}`}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all ${branchQuota.isLimitReached ? 'bg-red-600' : 'bg-emerald-600'}`}
+                  style={{ width: `${Math.min(100, branchQuota.percentUsed)}%` }}
+                />
+              </div>
+              {branchQuota.pendingRequest && (
+                <p className="text-[11px] text-amber-700 font-semibold mt-1.5">
+                  Pending Expansion Payment Ref: {branchQuota.pendingRequest.transactionId} — awaiting Super Admin approval.
+                </p>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-[13px] text-left">
+                <thead className="bg-gray-50 border-b text-gray-500 text-[10px] uppercase font-bold tracking-wider">
+                  <tr>
+                    <th className="px-6 py-3">{t('Branch Name')}</th>
+                    <th className="px-6 py-3">{t('Company Parent')}</th>
+                    <th className="px-6 py-3 text-center">{t('Stores Quota')}</th>
+                    <th className="px-6 py-3 w-32 text-right"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {branchData.map(b => {
+                    const compName = companies.find(c => sameId(c.id, b.companyId))?.name || 'N/A';
+                    const sq = getBranchStoreQuota({ branch: b, company: quotaCoObj, stores, expansionRequests: expansionReqs });
+                    return (
+                      <tr key={b.id} className="hover:bg-gray-50/50">
+                        <td className="px-6 py-4 font-bold text-gray-900">{b.name}</td>
+                        <td className="px-6 py-4 text-gray-500 font-semibold">{compName}</td>
+                        <td className="px-6 py-4 text-center">
+                          <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${sq.isLimitReached ? 'bg-red-100 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                            {sq.used} / {sq.limit}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          {!isBranchAdmin ? (
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  if (!isSuperAdmin && !sameId(b.companyId, effectiveCompanyId)) {
+                                    toast.error(t('Access Denied: You cannot edit branches of another company.'));
+                                    return;
+                                  }
+                                  setEditingItem({ type: 'branch', data: b });
+                                }}
+                                className="p-1 px-2 text-[10px] font-bold rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition inline-flex items-center gap-1"
+                                title={t('Edit')}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                {t('Edit')}
+                              </button>
+                              <button
+                                onClick={() => handleDeleteBranch(b.id)}
+                                className="p-1 px-2 text-[10px] font-bold rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 transition inline-flex items-center gap-1"
+                                title={t('Delete')}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                {t('Delete')}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-gray-400 font-semibold italic">{t('View only')}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {renderEditModal()}
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-[13px] text-left">
-              <thead className="bg-gray-50 border-b text-gray-500 text-[10px] uppercase font-bold tracking-wider">
-                <tr>
-                  <th className="px-6 py-3">{t('Branch Name')}</th>
-                  <th className="px-6 py-3">{t('Company Parent')}</th>
-                  <th className="px-6 py-3 text-center">{t('Total Stores')}</th>
-                  <th className="px-6 py-3 w-32 text-right"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {branchData.map(b => {
-                  const compName = companies.find(c => sameId(c.id, b.companyId))?.name || 'N/A';
-                  const storeCount = stores.filter(s => sameId(s.branchId, b.id)).length;
-                  return (
-                    <tr key={b.id} className="hover:bg-gray-50/50">
-                      <td className="px-6 py-4 font-bold text-gray-900">{b.name}</td>
-                      <td className="px-6 py-4 text-gray-500 font-semibold">{compName}</td>
-                      <td className="px-6 py-4 text-center font-bold text-gray-700">{storeCount}</td>
-                      <td className="px-6 py-4 text-right">
-                        {!isBranchAdmin ? (
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              onClick={() => {
-                                if (!isSuperAdmin && !sameId(b.companyId, effectiveCompanyId)) {
-                                  toast.error(t('Access Denied: You cannot edit branches of another company.'));
-                                  return;
-                                }
-                                setEditingItem({ type: 'branch', data: b });
-                              }}
-                              className="p-1 px-2 text-[10px] font-bold rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition inline-flex items-center gap-1"
-                              title={t('Edit')}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              {t('Edit')}
-                            </button>
-                            <button
-                              onClick={() => handleDeleteBranch(b.id)}
-                              className="p-1 px-2 text-[10px] font-bold rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 transition inline-flex items-center gap-1"
-                              title={t('Delete')}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              {t('Delete')}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-[10px] text-gray-400 font-semibold italic">{t('View only')}</span>
-                        )}
-                      </td>
+
+          {companyExpansionHistory.length > 0 && (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+              <div className="p-4 border-b flex items-center justify-between bg-slate-50">
+                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-brand" />
+                  {t('Expansion Payment History')}
+                </h4>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-gray-50 text-gray-500 uppercase text-[10px] font-bold border-b">
+                    <tr>
+                      <th className="px-4 py-2.5">{t('Date')}</th>
+                      <th className="px-4 py-2.5">{t('Type')}</th>
+                      <th className="px-4 py-2.5 text-right">{t('Amount')}</th>
+                      <th className="px-4 py-2.5">{t('Transaction ID')}</th>
+                      <th className="px-4 py-2.5">{t('Status')}</th>
+                      <th className="px-4 py-2.5">{t('Approved By')}</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {renderEditModal()}
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {companyExpansionHistory.map(req => (
+                      <tr key={req.id} className="hover:bg-gray-50/50">
+                        <td className="px-4 py-2.5 text-gray-600">{String(req.requestedAt || req.createdAt || '').slice(0, 10)}</td>
+                        <td className="px-4 py-2.5 font-semibold text-gray-900">
+                          {req.type === 'extra_branch' ? t('Extra Branch') : `${t('Extra Store in')} ${req.branchName || t('Branch')}`}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-bold">{req.amount.toLocaleString()} {req.currencyCode}</td>
+                        <td className="px-4 py-2.5 font-mono text-gray-700">{req.transactionId}</td>
+                        <td className="px-4 py-2.5">
+                          <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                            req.status === 'Approved' ? 'bg-emerald-100 text-emerald-700'
+                              : req.status === 'Rejected' ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-700'
+                          }`}>
+                            {req.status}
+                          </span>
+                          {req.status === 'Rejected' && canPayExpansion && (
+                            <button
+                              onClick={() => setExpansionModal({
+                                isOpen: true,
+                                type: req.type,
+                                branchId: req.branchId ?? null,
+                                resubmitRequest: req,
+                              })}
+                              className="ml-2 text-[10px] font-bold text-red-700 underline hover:text-red-900"
+                            >
+                              {t('Resubmit')}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-gray-600">{req.decidedBy || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       );
+    }
 
-    case 'stores':
+    case 'stores': {
       const activeCompanyId = effectiveCompanyId;
-      const allowedBranches = branches
-        .filter(b => {
-          if (!b || b.isDeleted) return false;
-          if (isSuperAdmin) return true;
-          const matchCo = sameId(b.companyId, activeCompanyId);
-          if (!matchCo) return false;
-          if (userAssignedBranchIds.length > 0) {
-            return userAssignedBranchIds.some(bid => sameId(bid, b.id));
-          }
-          return true;
-        })
-        .map(b => b.id);
+      const storeCoObj = companies.find(c => sameId(c.id, activeCompanyId)) || null;
+      const expansionReqsStores: ExpansionPaymentRequest[] = settings?.expansionPaymentRequests || [];
+      const storeQuote = calculateExpansionPrice({
+        type: 'extra_store',
+        company: storeCoObj,
+        settings,
+        currencies: settings?.currencies || [],
+      });
+      const canPayStoreExpansion = canUserRequestOrPayExpansion(currentUser, activeCompanyId);
+      const visibleCompanyBranches = branches.filter(b => {
+        if (!b || b.isDeleted) return false;
+        if (isSuperAdmin) return true;
+        if (!sameId(b.companyId, activeCompanyId)) return false;
+        if (userAssignedBranchIds.length > 0) {
+          return userAssignedBranchIds.some(bid => sameId(bid, b.id));
+        }
+        return true;
+      });
+      const allowedBranches = visibleCompanyBranches.map(b => b.id);
+      const branchQuotas = visibleCompanyBranches.map(b => ({
+        branch: b,
+        quota: getBranchStoreQuota({ branch: b, company: storeCoObj, stores, expansionRequests: expansionReqsStores }),
+      }));
+      const firstOpenBranch = branchQuotas.find(x => !x.quota.isLimitReached)?.branch;
+
       const storeData = stores.filter(s => {
         // Defensive guard (Req 5): a null/malformed store row must never crash the filter.
         if (!s || s.isDeleted) return false;
@@ -1239,35 +1425,113 @@ export default function MasterData({
 
       return (
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
-          <div className="p-4 border-b flex items-center justify-between">
+          <div className="p-4 border-b flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
               <StoreIcon className="w-4 h-4 text-brand" />
               {t('Store Management')}
             </h3>
             {isAdmin && (
-              <button
-                onClick={() => setEditingItem({ 
-                  type: 'store', 
-                  data: { 
-                    name: '', 
-                    branchId: allowedBranches.length > 0 ? allowedBranches[0] : (currentBranchId || 1), 
-                    companyId: activeCompanyId,
-                    company_id: activeCompanyId,
-                    location: '', 
-                    phone: '', 
-                    latitude: '' as any, 
-                    longitude: '' as any, 
-                    googleMapsUrl: '', 
-                    isMarketplaceVisible: true, 
-                    operatingHours: '' 
-                  } 
-                })}
-                className="bg-brand text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-brand-hover flex items-center gap-1.5 transition"
-              >
-                <Plus className="w-3.5 h-3.5" /> {t('Add Store')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(firstOpenBranch || isSuperAdmin) ? (
+                  <button
+                    onClick={() => setEditingItem({
+                      type: 'store',
+                      data: {
+                        name: '',
+                        branchId: firstOpenBranch ? firstOpenBranch.id : (allowedBranches.length > 0 ? allowedBranches[0] : (currentBranchId || 1)),
+                        companyId: activeCompanyId,
+                        company_id: activeCompanyId,
+                        location: '',
+                        phone: '',
+                        latitude: '' as any,
+                        longitude: '' as any,
+                        googleMapsUrl: '',
+                        isMarketplaceVisible: true,
+                        operatingHours: ''
+                      }
+                    })}
+                    className="bg-brand text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-brand-hover flex items-center gap-1.5 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {t('Add Store')}
+                  </button>
+                ) : branchQuotas[0] ? (
+                  <button
+                    onClick={() => {
+                      if (!canPayStoreExpansion) {
+                        toast.error(t('Only Company Admin can pay to unlock extra store slots.'));
+                        return;
+                      }
+                      setExpansionModal({ isOpen: true, type: 'extra_store', branchId: branchQuotas[0].branch.id });
+                    }}
+                    className="bg-red-600 text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-red-700 flex items-center gap-1.5 transition"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    {t('Limit Reached')} — {t('Pay')} {storeQuote.formatted} {t('to Add Store')}
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
+
+          {branchQuotas.length > 0 && (
+            <div className="p-4 border-b bg-slate-50/70 grid grid-cols-1 md:grid-cols-2 gap-3">
+              {branchQuotas.map(({ branch, quota }) => (
+                <div
+                  key={branch.id}
+                  className={`p-3 rounded-xl border ${quota.isLimitReached ? 'bg-red-50/80 border-red-200' : 'bg-white border-gray-200'}`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                    <span className="font-bold text-slate-900 truncate">
+                      {branch.name} — {t('Stores Used')}: {quota.used} / {quota.limit}
+                    </span>
+                    <span className={`font-bold shrink-0 ${quota.isLimitReached ? 'text-red-700' : 'text-emerald-700'}`}>
+                      {quota.isLimitReached
+                        ? t('Limit Reached for this Branch')
+                        : `${quota.remaining} ${t('remaining free')}`}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${quota.isLimitReached ? 'bg-red-600' : 'bg-emerald-600'}`}
+                      style={{ width: `${Math.min(100, quota.percentUsed)}%` }}
+                    />
+                  </div>
+                  {isAdmin && quota.isLimitReached && canPayStoreExpansion && (
+                    <button
+                      onClick={() => setExpansionModal({ isOpen: true, type: 'extra_store', branchId: branch.id })}
+                      className="mt-2 w-full py-1.5 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition"
+                    >
+                      <CreditCard className="w-3 h-3" />
+                      {t('Limit Reached')} — {t('Pay')} {storeQuote.formatted} {t('to Add Store in')} {branch.name}
+                    </button>
+                  )}
+                  {isAdmin && !quota.isLimitReached && (
+                    <button
+                      onClick={() => setEditingItem({
+                        type: 'store',
+                        data: {
+                          name: '',
+                          branchId: branch.id,
+                          companyId: activeCompanyId,
+                          company_id: activeCompanyId,
+                          location: '',
+                          phone: '',
+                          latitude: '' as any,
+                          longitude: '' as any,
+                          googleMapsUrl: '',
+                          isMarketplaceVisible: true,
+                          operatingHours: ''
+                        }
+                      })}
+                      className="mt-2 text-[11px] font-bold text-brand hover:underline inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> {t('Add Store in')} {branch.name}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-[13px] text-left">
               <thead className="bg-gray-50 border-b text-gray-500 text-[10px] uppercase font-bold tracking-wider">
@@ -1411,6 +1675,7 @@ export default function MasterData({
           {renderEditModal()}
         </div>
       );
+    }
 
     case 'customers':
       return (
@@ -4012,6 +4277,33 @@ export default function MasterData({
         title={confirmModal.title}
         description={confirmModal.description}
       />
+
+      {expansionModal.isOpen && (
+        <ExpansionPaymentModal
+          isOpen={expansionModal.isOpen}
+          onClose={() => setExpansionModal(prev => ({ ...prev, isOpen: false, resubmitRequest: null }))}
+          initialType={expansionModal.type}
+          company={companies.find(c => sameId(c.id, effectiveCompanyId)) || null}
+          branches={branches}
+          stores={stores}
+          initialBranchId={expansionModal.branchId}
+          settings={settings || {}}
+          currencies={settings?.currencies || []}
+          expansionRequests={settings?.expansionPaymentRequests || []}
+          resubmitRequest={expansionModal.resubmitRequest}
+          defaultPaidByName={currentUser?.name || currentUser?.username || 'Company Admin'}
+          onSubmit={async (payload) => {
+            const res = await submitExpansionPaymentApi(payload);
+            const nextSettings = {
+              ...(settings || {}),
+              expansionPaymentRequests: res.expansionPaymentRequests,
+            };
+            saveAllData({ settings: nextSettings });
+            logAction('Submit Expansion Payment', `${payload.type} Ref: ${payload.transactionId}`);
+            toast.success(t('Expansion payment submitted for Super Admin approval.'));
+          }}
+        />
+      )}
     </div>
   );
 }

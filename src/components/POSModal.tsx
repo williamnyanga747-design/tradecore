@@ -32,6 +32,8 @@ import {
   calculateShiftReconciliation
 } from '../utils/operationsHelper';
 import { dispatchPushEventToServer, evaluateAndDispatchStockAlerts } from '../utils/webPushClient';
+import { computeShiftNetCashCollected } from '../utils/salesPerformanceHelper';
+import { WalletSourceCategory } from '../types';
 
 interface POSModalProps {
   isOpen: boolean;
@@ -65,6 +67,18 @@ interface POSModalProps {
   expenses?: Expense[];
   currency?: string;
   exchangeRate?: number;
+  onReconcileWalletCredit?: (params: {
+    companyId: number;
+    amount: number;
+    description: string;
+    sourceCategory: WalletSourceCategory;
+    idempotencyKey: string;
+    reference?: string;
+    orderId?: number | null;
+    shiftId?: number | string | null;
+    storeId?: number | string | null;
+    createdAt?: string;
+  }) => void;
 }
 
 export default function POSModal({
@@ -88,7 +102,8 @@ export default function POSModal({
   posShifts = [],
   expenses = [],
   currency,
-  exchangeRate
+  exchangeRate,
+  onReconcileWalletCredit
 }: POSModalProps) {
   const activeCurrency = currency || settings.currency || 'USD';
   const activeExchangeRate = exchangeRate || settings.exchangeRate || 1;
@@ -1133,6 +1148,28 @@ export default function POSModal({
       customerReceivables: nextReceivables
     });
 
+    // Digital payments (Bank / Mobile Money / digital leg of Split) credit Company Wallet directly (1 payment = 1 credit)
+    const digitalPaidPortion = paymentStatus !== 'Credit'
+      ? (paymentMethod === 'Bank' || paymentMethod === 'Mobile Money'
+          ? paidNow
+          : (paymentMethod === 'Split'
+              ? round2(Math.max(0, Math.min(paidNow - cashPaidPortion, (Number(bankAmount) || 0) + (Number(mobileAmount) || 0))))
+              : 0))
+      : 0;
+    if (digitalPaidPortion > 0.005) {
+      onReconcileWalletCredit?.({
+        companyId: Number(effectiveCompanyId),
+        amount: digitalPaidPortion,
+        description: `POS ${paymentMethod} payment — ${newSO.soNumber}`,
+        sourceCategory: 'pos_digital',
+        idempotencyKey: `pos_digital:${newSO.id}`,
+        reference: trimmedRef || newSO.soNumber,
+        orderId: newSO.id,
+        storeId: selectedStoreId,
+        createdAt: nowIso
+      });
+    }
+
     const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOfflineNow) {
       const companyId = currentUser?.company_id ?? currentUser?.companyId ?? '';
@@ -1346,6 +1383,24 @@ export default function POSModal({
     saveAllData({
       posShifts: updatedShifts
     });
+
+    // Cash drawer sales net of opening float settle into Company Wallet once on Shift Close
+    const netShiftCash = computeShiftNetCashCollected(reconciledShift);
+    if (netShiftCash > 0.005) {
+      const shiftStore = stores.find(s => sameId(s.id, reconciledShift.storeId));
+      const shiftCompanyId = (shiftStore as any)?.companyId ?? currentUser?.company_id ?? currentUser?.companyId ?? 1;
+      onReconcileWalletCredit?.({
+        companyId: Number(shiftCompanyId),
+        amount: netShiftCash,
+        description: `POS Shift Close Cash — ${shiftStore?.name || 'Store'} (#${reconciledShift.id})`,
+        sourceCategory: 'pos_shift_cash',
+        idempotencyKey: `shift_close:${reconciledShift.id}`,
+        reference: `SHIFT-${reconciledShift.id}`,
+        shiftId: reconciledShift.id,
+        storeId: reconciledShift.storeId,
+        createdAt: reconciledShift.closeTime
+      });
+    }
 
     logAction('Close POS Shift', `Closed register shift${isBlindCloseShift ? ' (Blind Count)' : ''} with variance: ${reconcil.variance}`);
     setReconciledShiftSummary(reconciledShift);

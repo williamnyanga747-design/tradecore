@@ -8,6 +8,8 @@ import { Company, SellerWallet, WalletTransaction, PosShift, Store, Branch } fro
 import { TZS } from './marketplace/MarketplaceShared';
 import { sameId } from '../utils/idUtils';
 import { canManageSellerWallet, isSuperScopeRole } from '../utils/rbacHelper';
+import { computeShiftNetCashCollected, computeWalletBreakdownBySource } from '../utils/salesPerformanceHelper';
+import { WalletSourceCategory } from '../types';
 
 interface SellerWalletPanelProps {
   company: Company | null;
@@ -84,36 +86,56 @@ export default function SellerWalletPanel({
     });
   }, [stores, company, companyBranchIds]);
 
+  const sourceBreakdown = useMemo(
+    () => computeWalletBreakdownBySource(transactions, company?.id),
+    [transactions, company?.id]
+  );
+
+  const creditedShiftIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions || []) {
+      if (tx?.sourceCategory === 'pos_shift_cash' && tx.shiftId != null) {
+        set.add(String(tx.shiftId));
+      } else if (tx?.idempotencyKey && tx.idempotencyKey.startsWith('shift_close:')) {
+        set.add(tx.idempotencyKey.replace('shift_close:', ''));
+      }
+    }
+    return set;
+  }, [transactions]);
+
   // Expected Drawer Cash breakdown for closed register shifts per store
   const storeClosedShiftSummaries = useMemo(() => {
     return companyStores.map(st => {
       const closedShifts = (posShifts || []).filter(shift =>
         sameId(shift.storeId, st.id) && shift.status === 'Closed'
       );
-      const expectedDrawerCash = closedShifts.reduce((sum, s) => {
-        const cashAmount = s.closingCashActual != null
-          ? Number(s.closingCashActual)
-          : (Number(s.openingFloat || 0) + Number(s.expectedCashSales || 0));
-        return sum + cashAmount;
-      }, 0);
+      const expectedDrawerCash = closedShifts.reduce((sum, s) => sum + computeShiftNetCashCollected(s), 0);
+      const unreconciledDrawerCash = closedShifts
+        .filter(s => !creditedShiftIds.has(String(s.id)))
+        .reduce((sum, s) => sum + computeShiftNetCashCollected(s), 0);
       const cashSalesTotal = closedShifts.reduce((sum, s) => sum + Number(s.expectedCashSales || 0), 0);
       const openingFloatTotal = closedShifts.reduce((sum, s) => sum + Number(s.openingFloat || 0), 0);
       return {
         store: st,
         closedShiftsCount: closedShifts.length,
         expectedDrawerCash,
+        unreconciledDrawerCash,
         cashSalesTotal,
         openingFloatTotal,
         lastClosedShift: closedShifts[0] || null
       };
     });
-  }, [companyStores, posShifts]);
+  }, [companyStores, posShifts, creditedShiftIds]);
 
   const totalClosedDrawerCash = useMemo(() => {
     return storeClosedShiftSummaries.reduce((sum, s) => sum + s.expectedDrawerCash, 0);
   }, [storeClosedShiftSummaries]);
 
-  const combinedGrossSales = totalEarned + totalClosedDrawerCash;
+  const totalUnreconciledDrawerCash = useMemo(() => {
+    return storeClosedShiftSummaries.reduce((sum, s) => sum + s.unreconciledDrawerCash, 0);
+  }, [storeClosedShiftSummaries]);
+
+  const combinedGrossSales = totalEarned + totalUnreconciledDrawerCash;
 
   const handleSubmit = () => {
     setError('');
@@ -238,6 +260,21 @@ export default function SellerWalletPanel({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Wallet Source Breakdown (POS Digital / Shift Close Cash / Debt Repayments / Marketplace) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          { label: 'POS Digital (Direct)', val: sourceBreakdown.posDigital, cls: 'border-sky-200 bg-sky-50/70 text-sky-900' },
+          { label: 'Shift Close Cash', val: sourceBreakdown.posShiftCash, cls: 'border-emerald-200 bg-emerald-50/70 text-emerald-900' },
+          { label: 'Debt Repayments', val: sourceBreakdown.debtRepayment, cls: 'border-indigo-200 bg-indigo-50/70 text-indigo-900' },
+          { label: 'Marketplace & Escrow', val: sourceBreakdown.marketplaceEscrow, cls: 'border-amber-200 bg-amber-50/70 text-amber-900' },
+        ].map(card => (
+          <div key={card.label} className={`rounded-xl border p-3.5 shadow-2xs ${card.cls}`}>
+            <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">{card.label}</div>
+            <div className="text-base md:text-lg font-black mt-1 tabular-nums">{TZS(card.val)}</div>
+          </div>
+        ))}
       </div>
 
       {/* Register Drawer Closed — Expected Cash Breakdown by Store */}
@@ -506,7 +543,20 @@ export default function SellerWalletPanel({
                       {meta.icon}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-black text-gray-900 truncate">{t(tx.description)}</div>
+                      <div className="text-xs font-black text-gray-900 truncate flex items-center gap-2">
+                        <span>{t(tx.description)}</span>
+                        {tx.sourceCategory && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                            {({
+                              pos_digital: 'POS Digital',
+                              pos_shift_cash: 'Shift Close Cash',
+                              debt_repayment: 'Debt Repayment',
+                              marketplace_escrow: 'Marketplace',
+                              manual_adjustment: 'Adjustment',
+                            } as Record<WalletSourceCategory, string>)[tx.sourceCategory] || tx.sourceCategory}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-gray-500 font-mono flex items-center gap-1.5 mt-0.5">
                         <span>{tx.reference || 'REF-WL'}</span>
                         <span>·</span>
@@ -515,7 +565,7 @@ export default function SellerWalletPanel({
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className={`text-sm font-black ${positive ? 'text-emerald-700' : 'text-gray-900'}`}>
+                    <div className={`text-sm font-black tabular-nums ${positive ? 'text-emerald-700' : 'text-gray-900'}`}>
                       {positive ? '+' : '−'}{TZS(tx.amount)}
                     </div>
                     <span className={`text-[10px] font-black px-2 py-0.5 rounded-full inline-block mt-0.5 ${meta.cls}`}>
