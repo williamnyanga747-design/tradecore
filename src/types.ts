@@ -2304,5 +2304,27 @@ export interface SupportChatMessage {
   createdAt: string;
 }
 
+export interface PersonalSpreadsheetCell {
+  raw: string;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+}
+
+export interface PersonalSpreadsheetSheet {
+  id: string;
+  name: string;
+  rowCount: number;
+  colCount: number;
+  colWidths?: Record<number, number>;
+  cells: Record<string, PersonalSpreadsheetCell>;
+}
+
+export interface PersonalWorkbook {
+  userId: string;
+  activeSheetId: string;
+  sheets: PersonalSpreadsheetSheet[];
+  updatedAt: string;
+}
+
 
 

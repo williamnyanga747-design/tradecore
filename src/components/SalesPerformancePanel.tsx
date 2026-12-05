@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
+  ArrowRight,
   ArrowUpRight,
   BarChart3,
   Bookmark,
@@ -155,9 +156,19 @@ export const SalesPerformancePanel: React.FC<SalesPerformancePanelProps> = ({
   const [rightUnitId, setRightUnitId] = useState<string>('');
   const [expandedRow, setExpandedRow] = useState<SalesUnitComparisonRow | null>(null);
   const [showStoreLedger, setShowStoreLedger] = useState<boolean>(false);
+  const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
   const [saveName, setSaveName] = useState<string>('');
   const [savingPreset, setSavingPreset] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string>('');
+
+  useEffect(() => {
+    if (!isPopupOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPopupOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPopupOpen]);
 
   // Load persisted saved comparisons for this user + company on mount / company switch
   useEffect(() => {
@@ -289,6 +300,23 @@ export const SalesPerformancePanel: React.FC<SalesPerformancePanelProps> = ({
     leftUnitId,
     rightUnitId,
   ]);
+
+  const storeAttentionCount = useMemo(() => {
+    if (!showComparison) return 0;
+    const storeRows = buildSalesComparisonRows({
+      mode: 'store_vs_store',
+      salesOrders,
+      orderPayments,
+      stockItems,
+      stores,
+      branches,
+      companyId: scopedFilter.companyId,
+      branchId: scopedFilter.branchId,
+      storeId: scopedFilter.storeId,
+      referenceDateStr: todayStr,
+    });
+    return storeRows.filter((r) => r.metrics.revenue <= 0 || r.metrics.profit < 0 || r.metrics.outstanding > r.metrics.revenue).length;
+  }, [showComparison, salesOrders, orderPayments, stockItems, stores, branches, scopedFilter, todayStr]);
 
   const userSavedPresets = useMemo(
     () => filterSavedComparisonsForUser(savedComparisons, currentUser?.id, scopedFilter.companyId),
@@ -451,52 +479,108 @@ export const SalesPerformancePanel: React.FC<SalesPerformancePanelProps> = ({
   };
 
   return (
-    <section
-      data-testid="sales-performance-panel"
-      className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden mb-6"
-    >
-      {/* Header Bar */}
-      <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
-            <TrendingUp className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-bold tracking-tight">Sales Performance (Cash-Basis Only)</h2>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                {baseCurrencyCode}
-              </span>
-            </div>
-            <p className="text-xs text-slate-300">
-              {companyName} • Revenue = Cash Received + Debt Repayments (Unpaid Credit Excluded)
-            </p>
-          </div>
-        </div>
+    <div data-testid="sales-performance-panel" className="mb-6 flex justify-center">
+      {/* Compact Dark Trigger Banner (Matches Screenshot Reference) */}
+      <button
+        type="button"
+        data-testid="sales-performance-trigger"
+        onClick={() => setIsPopupOpen(true)}
+        className="group max-w-full inline-flex flex-wrap sm:flex-nowrap items-center gap-3 px-2.5 py-2 pl-2.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white border border-slate-700/80 shadow-md hover:shadow-lg transition-all cursor-pointer"
+      >
+        <span className="w-8 h-8 rounded-full border border-amber-400/50 bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0">
+          <BarChart3 className="w-4 h-4" />
+        </span>
 
-        {/* Period Filter */}
-        <div className="flex items-center gap-1.5 bg-slate-800/80 p-1 rounded-lg border border-slate-700">
-          {[
-            { id: 'today', label: 'Today' },
-            { id: '7d', label: '7 Days' },
-            { id: 'month', label: 'This Month' },
-            { id: 'all', label: 'All Time' },
-          ].map(p => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setPeriodPreset(p.id as any)}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
-                periodPreset === p.id
-                  ? 'bg-emerald-500 text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      </div>
+        {showComparison ? (
+          <span className="text-xs font-semibold text-rose-300 whitespace-nowrap">
+            {storeAttentionCount > 0
+              ? `${storeAttentionCount} ${storeAttentionCount === 1 ? 'Store Needs Attention' : 'Stores Need Attention'}`
+              : `${companyStores.length} Active ${companyStores.length === 1 ? 'Store' : 'Stores'}`}
+          </span>
+        ) : (
+          <span className="text-xs font-semibold text-emerald-300 whitespace-nowrap tabular-nums">
+            Cash {formatMoney(headlineMetrics.revenue)}
+          </span>
+        )}
+
+        <span className="text-xs sm:text-sm font-bold text-white tracking-tight truncate max-w-[200px] sm:max-w-[260px]">
+          {showComparison ? 'Sales Performance Comparison' : 'Sales Performance'}
+        </span>
+
+        <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-amber-400 group-hover:bg-amber-300 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition-colors">
+          <span>{showComparison ? 'View Comparison' : 'View Performance'}</span>
+          <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+        </span>
+      </button>
+
+      {/* Sales Performance Popup Modal */}
+      {isPopupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sales Performance"
+          data-testid="sales-performance-modal"
+          onClick={() => setIsPopupOpen(false)}
+          className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+        >
+          <section
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-6xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-y-auto animate-fade-in-slide-up"
+          >
+            {/* Sticky Modal Header Bar */}
+            <div className="sticky top-0 z-20 px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-base sm:text-lg font-bold tracking-tight">Sales Performance (Cash-Basis Only)</h2>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                      {baseCurrencyCode}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    {companyName} • Revenue = Cash Received + Debt Repayments (Unpaid Credit Excluded)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 flex-wrap">
+                {/* Period Filter */}
+                <div className="flex items-center gap-1 bg-slate-800/80 p-1 rounded-lg border border-slate-700">
+                  {[
+                    { id: 'today', label: 'Today' },
+                    { id: '7d', label: '7 Days' },
+                    { id: 'month', label: 'This Month' },
+                    { id: 'all', label: 'All Time' },
+                  ].map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPeriodPreset(p.id as any)}
+                      className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        periodPreset === p.id
+                          ? 'bg-emerald-500 text-white shadow-sm'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="sales-performance-modal-close"
+                  onClick={() => setIsPopupOpen(false)}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+                  title="Close Sales Performance"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
 
       {/* 7 Cash-Basis KPIs */}
       <div className="p-5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 bg-slate-50/70 border-b border-slate-200">
@@ -917,7 +1001,10 @@ export const SalesPerformancePanel: React.FC<SalesPerformancePanelProps> = ({
           )}
         </div>
       )}
-    </section>
+          </section>
+        </div>
+      )}
+    </div>
   );
 };
 export default SalesPerformancePanel;

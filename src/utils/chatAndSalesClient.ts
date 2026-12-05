@@ -1,5 +1,6 @@
 import { discoverApiUrl, getOperatorHeaders, getPhpConfig } from './api';
 import {
+  PersonalWorkbook,
   SavedSalesComparison,
   SupportChatMessage,
   SupportChatThread,
@@ -316,3 +317,20 @@ export function connectChatWebSocket(opts: {
     },
   };
 }
+
+// =========================================================================
+// PERSONAL WORKBOOK API (STRICTLY PRIVATE TO AUTHENTICATED USER)
+// =========================================================================
+export async function getPersonalWorkbookApi(userId: string | number) {
+  return callV2Action<{ workbook: PersonalWorkbook | null }>('v2_get_personal_workbook', 'GET', {
+    userId,
+  });
+}
+
+export async function savePersonalWorkbookApi(userId: string | number, workbook: PersonalWorkbook) {
+  return callV2Action<{ workbook: PersonalWorkbook }>('v2_save_personal_workbook', 'POST', {
+    userId,
+    workbook,
+  });
+}
+

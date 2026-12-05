@@ -415,6 +415,35 @@ try {
 }
 
 const DB_FILE = path.join(process.cwd(), 'data', 'tradecore_server_state.json');
+const PERSONAL_WORKBOOKS_FILE = path.join(process.cwd(), 'data', 'tradecore_personal_workbooks.json');
+let inMemoryPersonalWorkbooks: Record<string, any> = {};
+
+function loadPersonalWorkbooksFromDisk() {
+  try {
+    if (fs.existsSync(PERSONAL_WORKBOOKS_FILE)) {
+      const raw = fs.readFileSync(PERSONAL_WORKBOOKS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        inMemoryPersonalWorkbooks = parsed;
+      }
+    }
+  } catch (e) {
+    console.warn('[server.ts] Error reading personal workbooks from disk:', e);
+  }
+}
+
+function savePersonalWorkbooksToDisk() {
+  try {
+    const dir = path.dirname(PERSONAL_WORKBOOKS_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(PERSONAL_WORKBOOKS_FILE, JSON.stringify(inMemoryPersonalWorkbooks, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn('[server.ts] Error saving personal workbooks to disk:', e);
+  }
+}
+loadPersonalWorkbooksFromDisk();
 
 let inMemoryStateVersion = Date.now();
 
@@ -3170,6 +3199,110 @@ const handlePhpApi = async (req: express.Request, res: express.Response) => {
       { type: 'support:receipt', threadId: thread.id, thread }
     );
     return res.json({ success: true, thread, server_ts: now });
+  }
+
+  // =========================================================================
+  // PERSONAL WORKBOOK (STRICTLY PRIVATE TO AUTHENTICATED USER ONLY)
+  // =========================================================================
+  if (action === 'v2_get_personal_workbook') {
+    const headerOpId = String(req.headers['x-operator-id'] || '').trim();
+    const headerOpUser = String(req.headers['x-operator'] || '').trim().toLowerCase();
+    if (!headerOpId && !headerOpUser) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const operator = resolveRequestOperator(req);
+    if (!operator || operator.id == null) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const opUid = String(operator.id);
+    if ((headerOpId && headerOpId !== opUid) || (headerOpUser && String(operator.username || '').trim().toLowerCase() !== headerOpUser)) {
+      return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Operator identity mismatch.' });
+    }
+    const requestedUid = String(req.query?.userId ?? req.body?.userId ?? opUid).trim();
+    if (requestedUid !== opUid) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCESS_DENIED',
+        error: 'Access Denied: Personal workbook is strictly private to its owner.',
+      });
+    }
+    const workbook = inMemoryPersonalWorkbooks[opUid] || null;
+    return res.json({ success: true, workbook, server_ts: now });
+  }
+
+  if (action === 'v2_save_personal_workbook') {
+    const headerOpId = String(req.headers['x-operator-id'] || '').trim();
+    const headerOpUser = String(req.headers['x-operator'] || '').trim().toLowerCase();
+    if (!headerOpId && !headerOpUser) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const operator = resolveRequestOperator(req);
+    if (!operator || operator.id == null) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const opUid = String(operator.id);
+    if ((headerOpId && headerOpId !== opUid) || (headerOpUser && String(operator.username || '').trim().toLowerCase() !== headerOpUser)) {
+      return res.status(403).json({ success: false, code: 'ACCESS_DENIED', error: 'Operator identity mismatch.' });
+    }
+    const body = req.body || {};
+    const requestedUid = String(body.userId ?? body.workbook?.userId ?? opUid).trim();
+    if (requestedUid !== opUid) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCESS_DENIED',
+        error: 'Access Denied: Cannot modify another user personal workbook.',
+      });
+    }
+    const incoming = body.workbook || body;
+    const rawSheets = Array.isArray(incoming?.sheets) ? incoming.sheets.slice(0, 20) : [];
+    if (rawSheets.length === 0) {
+      return res.status(400).json({ success: false, error: 'Workbook must contain at least one sheet.' });
+    }
+    const sanitizedSheets = rawSheets.map((s: any, idx: number) => {
+      const rowCount = Math.min(200, Math.max(5, Number(s?.rowCount) || 20));
+      const colCount = Math.min(26, Math.max(3, Number(s?.colCount) || 8));
+      const rawCells = s?.cells && typeof s.cells === 'object' ? s.cells : {};
+      const sanitizedCells: Record<string, { raw: string; bold?: boolean; align?: 'left' | 'center' | 'right' }> = {};
+      for (const [coord, cell] of Object.entries(rawCells)) {
+        if (!/^[A-Z]{1,2}[1-9][0-9]{0,2}$/.test(coord)) continue;
+        const cObj = cell as any;
+        const rawStr = cObj && typeof cObj === 'object' ? String(cObj.raw ?? '') : String(cObj ?? '');
+        if (!rawStr && !cObj?.bold && !cObj?.align) continue;
+        sanitizedCells[coord] = {
+          raw: rawStr.slice(0, 2000),
+          ...(cObj?.bold ? { bold: true } : {}),
+          ...(cObj?.align === 'center' || cObj?.align === 'right' || cObj?.align === 'left' ? { align: cObj.align } : {}),
+        };
+      }
+      const colWidths: Record<number, number> = {};
+      if (s?.colWidths && typeof s.colWidths === 'object') {
+        for (const [k, v] of Object.entries(s.colWidths)) {
+          const idxNum = Number(k);
+          const wNum = Number(v);
+          if (Number.isInteger(idxNum) && idxNum >= 0 && idxNum < 26 && Number.isFinite(wNum) && wNum >= 60 && wNum <= 420) {
+            colWidths[idxNum] = Math.round(wNum);
+          }
+        }
+      }
+      return {
+        id: String(s?.id || `sheet_${idx + 1}`).slice(0, 64),
+        name: String(s?.name || `Sheet ${idx + 1}`).trim().slice(0, 40) || `Sheet ${idx + 1}`,
+        rowCount,
+        colCount,
+        ...(Object.keys(colWidths).length > 0 ? { colWidths } : {}),
+        cells: sanitizedCells,
+      };
+    });
+
+    const sanitizedWorkbook = {
+      userId: opUid,
+      activeSheetId: String(incoming?.activeSheetId || sanitizedSheets[0].id),
+      sheets: sanitizedSheets,
+      updatedAt: new Date().toISOString(),
+    };
+    inMemoryPersonalWorkbooks[opUid] = sanitizedWorkbook;
+    savePersonalWorkbooksToDisk();
+    return res.json({ success: true, workbook: sanitizedWorkbook, server_ts: now });
   }
 
   const activeSponsors = inMemorySponsors

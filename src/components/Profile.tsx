@@ -5,6 +5,7 @@ import { toast } from '../utils/toast';
 import { verifyPassword } from '../utils/hash';
 import AirHockeyPro from './games/AirHockeyPro';
 import { NotificationSettingsSection } from './NotificationSettingsSection';
+import PersonalWorkbookSection from './PersonalWorkbookSection';
 import {
   enrollBiometricCredential,
   authenticateBiometricCredential,
@@ -274,7 +275,7 @@ export default function Profile({
   };
 
   return (
-    <div className="max-w-3xl mx-auto mt-6 bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden overflow-y-auto max-h-[86vh] scrollbar-thin">
+    <div className="max-w-5xl mx-auto mt-6 bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden overflow-y-auto max-h-[86vh] scrollbar-thin">
       <div className="h-32 bg-gradient-to-r from-brand to-brand-hover"></div>
       <div className="px-6 pb-6 relative">
         <div className="w-20 h-20 bg-white rounded-full p-1 -mt-10 mb-4 shadow-lg flex items-center justify-center relative group">
@@ -481,6 +482,11 @@ export default function Profile({
         {/* NOTIFICATION SETTINGS & PRIVACY */}
         <div className="mt-6 border-t pt-5">
           <NotificationSettingsSection currentUser={currentUser} />
+        </div>
+
+        {/* PERSONAL EXCEL WORKBOOK (STRICTLY PRIVATE TO THIS USER) */}
+        <div className="mt-6 border-t pt-5">
+          <PersonalWorkbookSection currentUser={currentUser} translate={t} />
         </div>
 
         {showOrientation && (

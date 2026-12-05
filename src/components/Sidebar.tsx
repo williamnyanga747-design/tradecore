@@ -328,20 +328,6 @@ function SidebarInner({
           </button>
         )}
 
-        {isAllowed('stocktake') && (
-          <button
-            onClick={() => onNavigate('stocktake')}
-            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
-              currentPage === 'stocktake' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
-            }`}
-            title={isCollapsed ? t('Stocktake') : undefined}
-          >
-            <ClipboardCheck className="w-[18px] h-[18px] flex-shrink-0" />
-            {!isCollapsed && <span>{t('Stocktake')}</span>}
-          </button>
-        )}
-
-
         {isAllowed('purchase-order') && (
           <button
             onClick={() => onNavigate('purchase-order')}
@@ -352,19 +338,6 @@ function SidebarInner({
           >
             <ShoppingCart className="w-[18px] h-[18px] flex-shrink-0" />
             {!isCollapsed && <span>{t('Purchase Order')}</span>}
-          </button>
-        )}
-
-        {isAllowed('quotations') && (
-          <button
-            onClick={() => onNavigate('quotations')}
-            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
-              currentPage === 'quotations' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
-            }`}
-            title={isCollapsed ? t('Quotations') : undefined}
-          >
-            <FileText className="w-[18px] h-[18px] flex-shrink-0" />
-            {!isCollapsed && <span>{t('Quotations / Proforma')}</span>}
           </button>
         )}
 
@@ -381,20 +354,7 @@ function SidebarInner({
           </button>
         )}
 
-        {isAllowed('sales-returns') && (
-          <button
-            onClick={() => onNavigate('sales-returns')}
-            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
-              currentPage === 'sales-returns' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
-            }`}
-            title={isCollapsed ? t('Returns') : undefined}
-          >
-            <RotateCcw className="w-[18px] h-[18px] flex-shrink-0" />
-            {!isCollapsed && <span>{t('Returns & Credit Notes')}</span>}
-          </button>
-        )}
-
-        {/* Expenses Panel (Requested Position: "ALSO EXPENSESS PANEL AFTER SALES ORDER") */}
+        {/* Expenses Panel */}
         {isAllowed('expenses') && (
           <button
             onClick={() => onNavigate('expenses')}
@@ -419,6 +379,48 @@ function SidebarInner({
           >
             <FileText className="w-[18px] h-[18px] flex-shrink-0" />
             {!isCollapsed && <span>{t('Receipts')}</span>}
+          </button>
+        )}
+
+        {isAllowed('stocktake') && (
+          <button
+            data-testid="sidebar-physical-stocktake"
+            onClick={() => onNavigate('stocktake')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'stocktake' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Physical Stocktake') : undefined}
+          >
+            <ClipboardCheck className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Physical Stocktake')}</span>}
+          </button>
+        )}
+
+        {isAllowed('quotations') && (
+          <button
+            data-testid="sidebar-quotations"
+            onClick={() => onNavigate('quotations')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'quotations' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Quotations / Proforma') : undefined}
+          >
+            <FileText className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Quotations / Proforma')}</span>}
+          </button>
+        )}
+
+        {isAllowed('sales-returns') && (
+          <button
+            data-testid="sidebar-sales-returns"
+            onClick={() => onNavigate('sales-returns')}
+            className={`w-full flex items-center ${isCollapsed ? 'justify-center py-2.5' : 'gap-3 px-3 py-2'} rounded-md transition text-left ${
+              currentPage === 'sales-returns' ? 'bg-brand text-white font-bold' : 'text-gray-300 hover:bg-white/10'
+            }`}
+            title={isCollapsed ? t('Returns & Credit Notes') : undefined}
+          >
+            <RotateCcw className="w-[18px] h-[18px] flex-shrink-0" />
+            {!isCollapsed && <span>{t('Returns & Credit Notes')}</span>}
           </button>
         )}
 
